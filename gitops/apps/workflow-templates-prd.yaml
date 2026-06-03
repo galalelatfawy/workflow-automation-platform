@@ -1,0 +1,40 @@
+---
+# ArgoCD Application — workflow-definitions prd
+#
+# WorkflowTemplate CRDs are backward-compatible Kubernetes resources (add/update,
+# never destructive). They can be auto-synced even in prd — a new template version
+# does not affect currently-running workflows (executions hold a reference to the
+# template at submission time, not at execution time).
+#
+# This is why workflow-definitions uses automated sync in all environments
+# while the platform charts (argo-workflows, argo-events) use manual sync in prd.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: workflow-templates-prd
+  namespace: argocd
+  labels:
+    env: prd
+    component: workflow-definitions
+spec:
+  project: workflow-platform
+
+  source:
+    repoURL: https://github.com/bikeleasing/gitops
+    targetRevision: HEAD
+    path: workflow-definitions
+    # directory: allows applying raw YAML files without Helm (CRDs are plain manifests)
+    directory:
+      recurse: true
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo  # EventSources and Sensors go to argo-events ns via their manifest namespace
+
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

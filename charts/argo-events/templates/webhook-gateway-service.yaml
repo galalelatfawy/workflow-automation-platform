@@ -1,0 +1,23 @@
+---
+# ClusterIP Service for webhook-gateway
+#
+# Port mapping: 80 (service) -> 8080 (container)
+# ALB target type: ip — ALB sends traffic directly to pod IP, not node port.
+# This requires VPC CNI and is the standard for ALB Ingress Controller.
+apiVersion: v1
+kind: Service
+metadata:
+  name: webhook-gateway
+  namespace: argo-events
+  labels:
+    app: webhook-gateway
+    app.kubernetes.io/managed-by: helm
+spec:
+  type: ClusterIP
+  selector:
+    app: webhook-gateway
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+      protocol: TCP

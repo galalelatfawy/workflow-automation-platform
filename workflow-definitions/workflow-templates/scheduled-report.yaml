@@ -1,0 +1,204 @@
+---
+# Scheduled Report WorkflowTemplate
+#
+# Triggered by cron-report-sensor (weekdays 06:00 UTC via cron EventSource).
+# Generates a report for the previous business day and uploads to S3 PII bucket.
+#
+# GDPR note: generated reports may contain PII (customer names, IBAN) — hence
+# they go to the artifacts bucket (PII CMK) NOT the logs bucket.
+# S3 lifecycle on artifacts bucket expires them after pii_retention_days.
+#
+# Retry policy: 5 retries, 5-min base backoff, max 30 min
+# (more lenient than sync-retry because report generation is not time-critical —
+# a few hours late is acceptable, unlike partner API sync which affects live data)
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: scheduled-report
+  namespace: argo
+spec:
+  entrypoint: generate-report
+  serviceAccountName: workflow-executor-sa
+
+  arguments:
+    parameters:
+      - name: reportDate
+        value: ""  # Injected by cron-report-sensor from cron eventTime
+
+  templates:
+    - name: generate-report
+      steps:
+        - - name: fetch-report-data
+            template: fetch-report-data
+            arguments:
+              parameters:
+                - name: reportDate
+                  value: "{{workflow.parameters.reportDate}}"
+
+        - - name: generate-pdf-report
+            template: generate-pdf-report
+            arguments:
+              parameters:
+                - name: reportDate
+                  value: "{{workflow.parameters.reportDate}}"
+              artifacts:
+                - name: report-data
+                  from: "{{steps.fetch-report-data.outputs.artifacts.report-data}}"
+
+        - - name: upload-to-s3
+            template: upload-report
+            arguments:
+              parameters:
+                - name: reportDate
+                  value: "{{workflow.parameters.reportDate}}"
+              artifacts:
+                - name: report-pdf
+                  from: "{{steps.generate-pdf-report.outputs.artifacts.report-pdf}}"
+
+    # ---------------------------------------------------------------------------
+    # Step 1: Fetch data with memoization
+    # ---------------------------------------------------------------------------
+    - name: fetch-report-data
+      inputs:
+        parameters:
+          - name: reportDate
+
+      # Memoize: if report data was already fetched for this date (e.g., retry of step 2),
+      # skip re-fetch. Identical key = same data source = safe to reuse.
+      memoize:
+        key: "report-data-{{inputs.parameters.reportDate}}"
+        cache:
+          configMap:
+            name: report-data-cache
+        maxAge: "24h"
+
+      retryStrategy:
+        limit: "5"
+        retryPolicy: "OnFailure"
+        expression: "lastRetry.exitCode == '429' || lastRetry.exitCode == '503' || lastRetry.exitCode == '1'"
+        backoff:
+          duration: "5m"
+          factor: "2"
+          maxDuration: "30m"
+
+      container:
+        image: bikeleasing/report-generator:latest
+        command: ["/app/fetch-data"]
+        args:
+          - "--date={{inputs.parameters.reportDate}}"
+          - "--output=/tmp/report-data.json"
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 1Gi
+
+      outputs:
+        artifacts:
+          - name: report-data
+            path: /tmp/report-data.json
+            s3:
+              key: "reports/{{workflow.parameters.reportDate}}/raw-data.json"
+
+    # ---------------------------------------------------------------------------
+    # Step 2: Generate PDF report
+    # ---------------------------------------------------------------------------
+    - name: generate-pdf-report
+      inputs:
+        parameters:
+          - name: reportDate
+        artifacts:
+          - name: report-data
+            path: /tmp/report-data.json
+
+      retryStrategy:
+        limit: "3"
+        retryPolicy: "OnFailure"
+        backoff:
+          duration: "2m"
+          factor: "2"
+          maxDuration: "10m"
+
+      container:
+        image: bikeleasing/report-generator:latest
+        command: ["/app/generate-pdf"]
+        args:
+          - "--data=/tmp/report-data.json"
+          - "--date={{inputs.parameters.reportDate}}"
+          - "--output=/tmp/report.pdf"
+        resources:
+          requests:
+            cpu: 200m
+            memory: 512Mi
+          limits:
+            cpu: 1000m
+            memory: 2Gi  # PDF generation can be memory-intensive for large reports
+
+      outputs:
+        artifacts:
+          - name: report-pdf
+            path: /tmp/report.pdf
+            s3:
+              # PII artifacts bucket — SSE-KMS with artifacts_pii CMK
+              key: "reports/{{workflow.parameters.reportDate}}/report.pdf"
+
+    # ---------------------------------------------------------------------------
+    # Step 3: Upload to S3 PII bucket (IRSA handles credentials — no static keys)
+    # ---------------------------------------------------------------------------
+    - name: upload-report
+      inputs:
+        parameters:
+          - name: reportDate
+        artifacts:
+          - name: report-pdf
+            path: /tmp/report.pdf
+
+      container:
+        image: bikeleasing/report-generator:latest
+        command: ["/app/upload"]
+        args:
+          - "--file=/tmp/report.pdf"
+          - "--date={{inputs.parameters.reportDate}}"
+          - "--bucket=bikeleasing-workflows-artifacts-$(ENVIRONMENT)"
+          - "--key=reports/{{inputs.parameters.reportDate}}/report.pdf"
+        env:
+          - name: ENVIRONMENT
+            value: "prd"  # ConfigMap-injected per env in practice
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 256Mi
+
+  onExit: notify-report-outcome
+
+  templates:
+    - name: notify-report-outcome
+      steps:
+        - - name: alert-failure
+            when: "{{workflow.status}} == Failed"
+            templateRef:
+              name: notify-slack
+              template: send-message
+            arguments:
+              parameters:
+                - name: message
+                  value: "Scheduled report FAILED: {{workflow.name}} for date {{workflow.parameters.reportDate}}. Check Argo UI."
+                - name: channel
+                  value: "#platform"
+
+          - name: confirm-success
+            when: "{{workflow.status}} == Succeeded"
+            templateRef:
+              name: notify-slack
+              template: send-message
+            arguments:
+              parameters:
+                - name: message
+                  value: "Scheduled report ready for {{workflow.parameters.reportDate}}. Uploaded to S3 PII bucket."
+                - name: channel
+                  value: "#data-team"

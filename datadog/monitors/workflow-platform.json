@@ -1,0 +1,277 @@
+[
+  {
+    "name": "workflow_controller_down",
+    "_comment": "CRITICAL: No workflow-controller pods running. New workflows cannot start; in-flight workflows stall. Direct page — RTO < 15 min SLO.",
+    "type": "metric alert",
+    "query": "min(last_3m):sum:kubernetes.pods.running{app:workflow-controller,env:prd} < 1",
+    "message": "@pagerduty-workflow-platform CRITICAL: Argo workflow-controller has 0 running pods in prd for 3 minutes. No new workflows will start. In-flight workflows are stalled.\n\nRunbook: https://github.com/bikeleasing/gitops/blob/HEAD/docs/runbooks/workflow-stuck.md\n\n1. `kubectl describe pod -l app=workflow-controller -n argo`\n2. Check for OOM (increase memory limit) or CrashLoopBackOff (check DB connection)\n3. `kubectl logs -l app=workflow-controller -n argo --previous`",
+    "tags": [
+      "env:prd",
+      "service:workflow-platform",
+      "component:controller",
+      "team:platform"
+    ],
+    "options": {
+      "thresholds": {
+        "critical": 1
+      },
+      "notify_no_data": true,
+      "no_data_timeframe": 5,
+      "require_full_window": false,
+      "renotify_interval": 30
+    },
+    "priority": 1
+  },
+  {
+    "name": "argo_server_down",
+    "_comment": "CRITICAL: Argo Server (UI + API) is down. Users cannot trigger or monitor workflows. Dex SSO may also be affected.",
+    "type": "metric alert",
+    "query": "min(last_3m):sum:kubernetes.pods.running{app:argo-server,env:prd} < 1",
+    "message": "@pagerduty-workflow-platform CRITICAL: Argo Server has 0 running pods in prd for 3 minutes. Web UI and API unavailable.\n\nRunbook: https://github.com/bikeleasing/gitops/blob/HEAD/docs/runbooks/upgrade-argo-workflows.md\n\n1. Check pod status: `kubectl get pods -n argo -l app=argo-server`\n2. If Dex OIDC errors: verify Entra ID app registration is active and client secret not expired\n3. Check ALB certificate expiry",
+    "tags": [
+      "env:prd",
+      "service:workflow-platform",
+      "component:server",
+      "team:platform"
+    ],
+    "options": {
+      "thresholds": {
+        "critical": 1
+      },
+      "notify_no_data": true,
+      "no_data_timeframe": 5,
+      "require_full_window": false,
+      "renotify_interval": 30
+    },
+    "priority": 1
+  },
+  {
+    "name": "workflow_failure_rate_high",
+    "_comment": "WARNING: > 10% of workflows failed over 15 min. May indicate a broken partner API, bad WorkflowTemplate version, or infrastructure issue.",
+    "type": "metric alert",
+    "query": "sum(last_15m):( sum:argo_workflows.argo_workflows_count{phase:Failed,env:prd}.as_rate() / sum:argo_workflows.argo_workflows_count{env:prd}.as_rate() ) > 0.10",
+    "message": "@slack-alerts-infra WARNING: Workflow failure rate exceeded 10% over the last 15 minutes in prd.\n\n1. Check Argo UI for pattern in failing template names\n2. If one template is failing: inspect that template's recent executions for common error\n3. If all templates failing: check workflow-controller logs and infrastructure health\n4. If a specific external API is down: consider pausing the affected EventSource\n\nRunbook: https://github.com/bikeleasing/gitops/blob/HEAD/docs/runbooks/workflow-stuck.md",
+    "tags": [
+      "env:prd",
+      "service:workflow-platform",
+      "component:execution",
+      "team:platform"
+    ],
+    "options": {
+      "thresholds": {
+        "warning": 0.10,
+        "critical": 0.25
+      },
+      "notify_no_data": false,
+      "require_full_window": false,
+      "renotify_interval": 60
+    },
+    "priority": 2
+  },
+  {
+    "name": "eventbus_availability_low",
+    "_comment": "CRITICAL: NATS JetStream EventBus has < 2 pods. At 1 pod, no quorum — events stop flowing to Sensors. Already-running workflows are unaffected.",
+    "type": "metric alert",
+    "query": "min(last_5m):sum:kubernetes.pods.running{app:eventbus-controller,env:prd} < 2",
+    "message": "@pagerduty-workflow-platform CRITICAL: Argo EventBus (NATS JetStream) has fewer than 2 pods running in prd. Event flow to Sensors is degraded or stopped.\n\nRunbook: https://github.com/bikeleasing/gitops/blob/HEAD/docs/runbooks/eventbus-recovery.md\n\n1. `kubectl get pods -n argo-events -l app=eventbus-controller`\n2. Check if PVC is full: `kubectl describe pvc -n argo-events`\n3. Check if pod won't schedule: `kubectl describe pod <eventbus-pod>`\n4. If PVC full, expand: `kubectl patch pvc <name> -n argo-events -p '{\"spec\":{\"resources\":{\"requests\":{\"storage\":\"10Gi\"}}}}'`",
+    "tags": [
+      "env:prd",
+      "service:workflow-platform",
+      "component:eventbus",
+      "team:platform"
+    ],
+    "options": {
+      "thresholds": {
+        "critical": 2
+      },
+      "notify_no_data": true,
+      "no_data_timeframe": 10,
+      "require_full_window": false,
+      "renotify_interval": 20
+    },
+    "priority": 1
+  },
+  {
+    "name": "rds_cpu_high",
+    "_comment": "WARNING: RDS CPU > 80% for 5 min. At < 100 executions/day and db.t3.medium, this indicates unexpected query load — likely missing index or unoptimized archive query.",
+    "type": "metric alert",
+    "query": "avg(last_5m):avg:aws.rds.cpuutilization{dbinstanceidentifier:workflow-platform-prd} > 80",
+    "message": "@slack-alerts-infra WARNING: RDS workflow-platform-prd CPU > 80% for 5 minutes.\n\nAt confirmed scale (< 100 executions/day), this is unexpected.\n\n1. Check slow query log in Datadog APM / RDS console\n2. Run: `SELECT * FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 10;`\n3. If workflow archive table scan: add missing index (common: idx on completed_at, phase)\n4. If sustained > 30 min: consider scaling to db.r6g.large (upgrade trigger: P95 latency > 50ms)\n\nRunbook: https://github.com/bikeleasing/gitops/blob/HEAD/docs/runbooks/rds-failover.md",
+    "tags": [
+      "env:prd",
+      "service:workflow-platform",
+      "component:rds",
+      "team:platform"
+    ],
+    "options": {
+      "thresholds": {
+        "warning": 80,
+        "critical": 95
+      },
+      "notify_no_data": true,
+      "no_data_timeframe": 15,
+      "require_full_window": false
+    },
+    "priority": 2
+  },
+  {
+    "name": "rds_storage_low",
+    "_comment": "CRITICAL: RDS free storage < 5GB. prd starts at 20GiB with auto-scale to 100GiB. This fires if auto-scale failed or 100GiB is approaching full.",
+    "type": "metric alert",
+    "query": "min(last_5m):min:aws.rds.free_storage_space{dbinstanceidentifier:workflow-platform-prd} < 5368709120",
+    "message": "@pagerduty-workflow-platform CRITICAL: RDS workflow-platform-prd free storage < 5GB.\n\n1. Check if storage autoscaling triggered: aws rds describe-db-instances --db-instance-identifier workflow-platform-prd\n2. If autoscaling failed: manually modify allocated_storage in Terraform and apply\n3. If approaching 100GiB max: increase max_allocated_storage to 200GiB\n4. Check for unexpected data growth: archive table bloat, unvacuumed dead tuples\n5. Consider purging old workflow executions beyond retention period\n\nRunbook: https://github.com/bikeleasing/gitops/blob/HEAD/docs/runbooks/rds-failover.md",
+    "tags": [
+      "env:prd",
+      "service:workflow-platform",
+      "component:rds",
+      "team:platform"
+    ],
+    "options": {
+      "thresholds": {
+        "critical": 5368709120,
+        "warning": 10737418240
+      },
+      "notify_no_data": true,
+      "no_data_timeframe": 15,
+      "require_full_window": false,
+      "renotify_interval": 15
+    },
+    "priority": 1
+  },
+  {
+    "name": "redis_evictions_nonzero",
+    "_comment": "WARNING: Redis is evicting keys. At this scale (< 100 executions/day), any eviction indicates a problem: streams growing unbounded or EventSource consumer stuck.",
+    "type": "metric alert",
+    "query": "sum(last_5m):sum:aws.elasticache.evictions{replication_group_id:workflow-platform-prd}.as_count() > 0",
+    "message": "@slack-alerts-infra WARNING: ElastiCache Redis (workflow-platform-prd) is evicting keys. At < 100 executions/day this should NEVER happen.\n\nLikely cause: EventSource consumer is stuck (not ACK'ing messages -> stream grows unbounded -> memory pressure).\n\n1. Check EventSource pod status: `kubectl get pods -n argo-events -l eventsource-name=redis-webhooks`\n2. If pod is restarting: check logs for Redis connection errors\n3. Restart EventSource pod: `kubectl rollout restart deployment/redis-webhooks-eventsource -n argo-events`\n4. If evictions continue: scale Redis node type (cache.t3.small -> cache.t3.medium)\n\nRunbook: https://github.com/bikeleasing/gitops/blob/HEAD/docs/runbooks/redis-failover.md",
+    "tags": [
+      "env:prd",
+      "service:workflow-platform",
+      "component:redis",
+      "team:platform"
+    ],
+    "options": {
+      "thresholds": {
+        "critical": 10,
+        "warning": 0
+      },
+      "notify_no_data": true,
+      "no_data_timeframe": 15,
+      "require_full_window": false
+    },
+    "priority": 2
+  },
+  {
+    "name": "alb_5xx_rate_high",
+    "_comment": "CRITICAL: ALB returning 5xx errors > 5/min. Could indicate argo-server pods unhealthy, Dex OIDC misconfiguration, or ACM certificate expiry.",
+    "type": "metric alert",
+    "query": "sum(last_1m):sum:aws.applicationelb.httpcode_target_5xx{load_balancer:workflow-platform-prd}.as_rate() > 5",
+    "message": "@pagerduty-workflow-platform CRITICAL: ALB for workflow-platform-prd returning > 5 5xx errors per minute.\n\n1. Check argo-server pods: `kubectl get pods -n argo -l app=argo-server`\n2. Check for Dex OIDC errors: `kubectl logs -l app=argo-server -n argo | grep -i dex`\n3. Verify Entra ID app registration is active (check Azure portal for service health)\n4. Check ACM certificate expiry: aws acm describe-certificate --certificate-arn <arn>\n5. Check ALB target group health in AWS console\n\nRunbook: https://github.com/bikeleasing/gitops/blob/HEAD/docs/runbooks/upgrade-argo-workflows.md",
+    "tags": [
+      "env:prd",
+      "service:workflow-platform",
+      "component:alb",
+      "team:platform"
+    ],
+    "options": {
+      "thresholds": {
+        "critical": 5,
+        "warning": 1
+      },
+      "notify_no_data": false,
+      "require_full_window": false,
+      "renotify_interval": 15
+    },
+    "priority": 1
+  },
+  {
+    "name": "redis_cpu_high",
+    "_comment": "WARNING: Redis CPU > 70% for 5 min. At < 100 executions/day this is unexpected and may indicate queue consumer is stuck causing XREADGROUP polling loops.",
+    "type": "metric alert",
+    "query": "avg(last_5m):avg:aws.elasticache.cpuutilization{replication_group_id:workflow-platform-prd} > 70",
+    "message": "@slack-alerts-infra WARNING: ElastiCache Redis CPU > 70% for 5 minutes in prd.\n\nUnexpected at this scale. Check:\n1. Redis slow log: cloudwatch logs /aws/elasticache/workflow-platform-prd/slow-log\n2. EventSource pod XREADGROUP polling: is consumer stuck in a tight retry loop?\n3. Webhook-gateway high XADD rate: unusual spike in incoming webhooks?\n\nRunbook: https://github.com/bikeleasing/gitops/blob/HEAD/docs/runbooks/redis-failover.md",
+    "tags": [
+      "env:prd",
+      "service:workflow-platform",
+      "component:redis",
+      "team:platform"
+    ],
+    "options": {
+      "thresholds": {
+        "warning": 70,
+        "critical": 90
+      },
+      "notify_no_data": true,
+      "no_data_timeframe": 15,
+      "require_full_window": false
+    },
+    "priority": 2
+  },
+  {
+    "name": "redis_freeable_memory_low",
+    "_comment": "WARNING: Redis freeable memory < 200MB. cache.t3.small has 1.37GB. 200MB headroom is a reasonable warning threshold for this node type.",
+    "type": "metric alert",
+    "query": "min(last_10m):min:aws.elasticache.freeable_memory{replication_group_id:workflow-platform-prd} < 209715200",
+    "message": "@slack-alerts-infra WARNING: ElastiCache Redis freeable memory < 200MB in prd.\n\nAt < 100 executions/day this indicates unexpected memory growth.\n1. Check Redis memory breakdown: redis-cli INFO memory (via jump host or argo-events pod)\n2. Look for unbounded stream growth (XLEN bikeleasing-workflow-triggers)\n3. Check for large value caches from workflow executor steps\n4. If persistent, scale to cache.t3.medium (Terraform: redis_node_type = cache.t3.medium)\n\nRunbook: https://github.com/bikeleasing/gitops/blob/HEAD/docs/runbooks/redis-failover.md",
+    "tags": [
+      "env:prd",
+      "service:workflow-platform",
+      "component:redis",
+      "team:platform"
+    ],
+    "options": {
+      "thresholds": {
+        "warning": 209715200,
+        "critical": 104857600
+      },
+      "notify_no_data": true,
+      "no_data_timeframe": 15,
+      "require_full_window": false
+    },
+    "priority": 2
+  },
+  {
+    "name": "workflow_queue_depth_high",
+    "_comment": "WARNING: Argo controller queue depth > 50 for 10 min. Indicates controller is processing slower than events arrive — possible controller resource starvation.",
+    "type": "metric alert",
+    "query": "min(last_10m):max:argo_workflows.workflow_controller_queue_depth_gauge{env:prd} > 50",
+    "message": "@slack-alerts-infra WARNING: Argo workflow-controller queue depth > 50 for 10 minutes in prd.\n\nExpected baseline at < 100 executions/day is near-zero.\n\n1. Check controller CPU/memory: `kubectl top pod -l app=workflow-controller -n argo`\n2. If CPU throttled: increase controller CPU limit in values-prd.yaml\n3. If memory pressure: increase controller memory limit\n4. Check for stuck workflow phases in Argo UI (Pending for > 5 min)\n\nRunbook: https://github.com/bikeleasing/gitops/blob/HEAD/docs/runbooks/workflow-stuck.md",
+    "tags": [
+      "env:prd",
+      "service:workflow-platform",
+      "component:controller",
+      "team:platform"
+    ],
+    "options": {
+      "thresholds": {
+        "warning": 50,
+        "critical": 100
+      },
+      "notify_no_data": false,
+      "require_full_window": false
+    },
+    "priority": 2
+  },
+  {
+    "name": "eventsource_pod_down",
+    "_comment": "WARNING: EventSource pods down. New events from Redis/Kafka/Cron will not trigger workflows. Running workflows are unaffected (they have their own pods).",
+    "type": "metric alert",
+    "query": "min(last_5m):sum:kubernetes.pods.running{app.kubernetes.io/component:eventsource-controller,env:prd} < 1",
+    "message": "@slack-alerts-infra WARNING: Argo Events EventSource controller pod is down in prd. New trigger events (Redis Streams, Kafka MSK, Cron) will not start workflows until recovered.\n\n1. `kubectl get pods -n argo-events -l app.kubernetes.io/component=eventsource-controller`\n2. Check if Redis connection is failing (REDIS_HOST or REDIS_AUTH_TOKEN rotation)\n3. Check if MSK SCRAM credentials expired\n4. Restart: `kubectl rollout restart deployment/eventsource-controller -n argo-events`\n\nRunbook: https://github.com/bikeleasing/gitops/blob/HEAD/docs/runbooks/eventbus-recovery.md",
+    "tags": [
+      "env:prd",
+      "service:workflow-platform",
+      "component:eventsource",
+      "team:platform"
+    ],
+    "options": {
+      "thresholds": {
+        "critical": 1
+      },
+      "notify_no_data": true,
+      "no_data_timeframe": 10,
+      "require_full_window": false
+    },
+    "priority": 2
+  }
+]

@@ -1,0 +1,243 @@
+---
+# Data Pipeline WorkflowTemplate
+#
+# Sequential steps: fetch-data -> transform -> store-results
+# PoC scope: sequential only (no conditional branching or parallel fan-out, confirmed by interviewer).
+#
+# partnerName enum: renders as a dropdown in the Argo Server UI form.
+# This is the "DevOps owns templates, ops staff trigger via UI" model —
+# ops staff see a form with three choices, no YAML editing required.
+#
+# retryStrategy: expression-based — only retry on specific exit codes.
+#   429 = rate limit (partner API throttling) -> back off and retry
+#   503 = service unavailable (partner API transient failure) -> back off and retry
+#   1   = generic application error -> retry (may be transient)
+#   Do NOT retry on exit code 2+ (fatal errors: auth failure, data corruption)
+#
+# artifactGC: OnWorkflowCompletion — deletes executor-side artifact references after
+# workflow completes, but S3 objects are retained per S3 lifecycle policy (GDPR).
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: data-pipeline
+  namespace: argo
+spec:
+  entrypoint: pipeline
+  serviceAccountName: workflow-executor-sa
+
+  # Workflow-level arguments — filled by Sensor trigger parameters or UI form
+  arguments:
+    parameters:
+      - name: partnerName
+        # enum renders as a dropdown in the Argo Server UI form for ops/dev staff
+        enum:
+          - dynamics
+          - sap
+          - manual
+      - name: reportDate
+        value: ""  # Default: empty; required for most pipeline types
+
+  templates:
+    # ---------------------------------------------------------------------------
+    # Main entrypoint — sequential pipeline steps
+    # ---------------------------------------------------------------------------
+    - name: pipeline
+      steps:
+        - - name: fetch-data
+            template: fetch-data
+            arguments:
+              parameters:
+                - name: partnerName
+                  value: "{{workflow.parameters.partnerName}}"
+                - name: reportDate
+                  value: "{{workflow.parameters.reportDate}}"
+
+        - - name: transform
+            template: transform
+            arguments:
+              parameters:
+                - name: partnerName
+                  value: "{{workflow.parameters.partnerName}}"
+              artifacts:
+                - name: raw-data
+                  from: "{{steps.fetch-data.outputs.artifacts.raw-data}}"
+
+        - - name: store-results
+            template: store-results
+            arguments:
+              artifacts:
+                - name: transformed-data
+                  from: "{{steps.transform.outputs.artifacts.transformed-data}}"
+
+    # ---------------------------------------------------------------------------
+    # Step 1: Fetch data from partner API
+    # ---------------------------------------------------------------------------
+    - name: fetch-data
+      inputs:
+        parameters:
+          - name: partnerName
+          - name: reportDate
+
+      # Memoization: if this step was already completed for the same partnerName+reportDate,
+      # reuse the cached output instead of re-fetching. Key combines both params.
+      # Cache TTL = 24h — fetched data is valid for the same business day.
+      # This prevents duplicate API calls when a workflow is retried after a later step fails.
+      memoize:
+        key: "fetch-{{inputs.parameters.partnerName}}-{{inputs.parameters.reportDate}}"
+        cache:
+          configMap:
+            name: fetch-data-cache
+        maxAge: "24h"
+
+      retryStrategy:
+        limit: "5"
+        retryPolicy: "OnFailure"
+        # Expression-based: only retry on rate limit (429), service unavailable (503),
+        # or generic application error (1). Fatal errors (auth=2, not-found=3) are not retried.
+        expression: "lastRetry.exitCode == '429' || lastRetry.exitCode == '503' || lastRetry.exitCode == '1'"
+        backoff:
+          duration: "30s"
+          factor: "2"
+          maxDuration: "10m"
+
+      container:
+        image: bikeleasing/data-fetcher:latest
+        command: ["/app/fetch"]
+        args:
+          - "--partner={{inputs.parameters.partnerName}}"
+          - "--date={{inputs.parameters.reportDate}}"
+          - "--output=/tmp/raw-data.json"
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+
+      outputs:
+        artifacts:
+          - name: raw-data
+            path: /tmp/raw-data.json
+            s3:
+              key: "{{workflow.name}}/raw-data.json"
+
+    # ---------------------------------------------------------------------------
+    # Step 2: Transform data
+    # ---------------------------------------------------------------------------
+    - name: transform
+      inputs:
+        parameters:
+          - name: partnerName
+        artifacts:
+          - name: raw-data
+            path: /tmp/raw-data.json
+
+      retryStrategy:
+        limit: "3"
+        retryPolicy: "OnFailure"
+        backoff:
+          duration: "15s"
+          factor: "2"
+          maxDuration: "5m"
+
+      container:
+        image: bikeleasing/data-transformer:latest
+        command: ["/app/transform"]
+        args:
+          - "--input=/tmp/raw-data.json"
+          - "--partner={{inputs.parameters.partnerName}}"
+          - "--output=/tmp/transformed-data.json"
+        resources:
+          requests:
+            cpu: 200m
+            memory: 256Mi
+          limits:
+            cpu: 1000m
+            memory: 1Gi  # Transform step may be memory-intensive (heavy job confirmed up to 30 min)
+
+      outputs:
+        artifacts:
+          - name: transformed-data
+            path: /tmp/transformed-data.json
+            s3:
+              key: "{{workflow.name}}/transformed-data.json"
+
+    # ---------------------------------------------------------------------------
+    # Step 3: Store results
+    # ---------------------------------------------------------------------------
+    - name: store-results
+      inputs:
+        artifacts:
+          - name: transformed-data
+            path: /tmp/transformed-data.json
+
+      container:
+        image: bikeleasing/data-storer:latest
+        command: ["/app/store"]
+        args:
+          - "--input=/tmp/transformed-data.json"
+          - "--workflow-id={{workflow.name}}"
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 256Mi
+
+    # ---------------------------------------------------------------------------
+    # Exit handler — always runs after workflow ends (success or failure)
+    # Used for Slack notifications on completion/failure (Slack only, confirmed)
+    # ---------------------------------------------------------------------------
+    - name: notify-on-outcome
+      steps:
+        - - name: alert-failure
+            when: "{{workflow.status}} == Failed"
+            template: send-slack-notification
+            arguments:
+              parameters:
+                - name: message
+                  value: "Data pipeline FAILED: {{workflow.name}} (partner: {{workflow.parameters.partnerName}}, date: {{workflow.parameters.reportDate}}). Check Argo UI for details."
+                - name: channel
+                  value: "#alerts-infra"
+
+          - name: confirm-success
+            when: "{{workflow.status}} == Succeeded"
+            template: send-slack-notification
+            arguments:
+              parameters:
+                - name: message
+                  value: "Data pipeline completed: {{workflow.name}} (partner: {{workflow.parameters.partnerName}}, date: {{workflow.parameters.reportDate}})."
+                - name: channel
+                  value: "#data-team"
+
+    # Inline Slack notification step (reuses notify-slack WorkflowTemplate if installed,
+    # or falls back to inline HTTP template here for self-contained demo)
+    - name: send-slack-notification
+      inputs:
+        parameters:
+          - name: message
+          - name: channel
+      http:
+        url: https://slack.com/api/chat.postMessage
+        method: POST
+        headers:
+          - name: Authorization
+            valueFrom:
+              secretKeyRef:
+                name: workflow-platform-secrets
+                key: SLACK_BOT_TOKEN
+          - name: Content-Type
+            value: application/json
+        body: |
+          {"channel": "{{inputs.parameters.channel}}", "text": "{{inputs.parameters.message}}"}
+        successCondition: response.statusCode == 200
+
+  # Exit handler — runs after all steps complete regardless of outcome
+  onExit: notify-on-outcome
+
+  # Artifact GC: delete artifact references from workflow CRD after completion.
+  # S3 objects themselves are retained per S3 lifecycle policy (GDPR 365 days prd).
+  artifactGC:
+    strategy: OnWorkflowCompletion

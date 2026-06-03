@@ -1,0 +1,48 @@
+---
+# MSK Kafka EventSource
+#
+# Architecture: MSK (Kafka) -> [this EventSource] -> EventBus (NATS) -> Sensor -> Workflow
+#
+# MSK is used for data pipeline triggers — domain events from other Bikeleasing services.
+# Separate from Redis Streams (which handles webhook/REST API triggers).
+# Separation of concerns: different retry/ordering guarantees per trigger type.
+#
+# SASL_SSL with SCRAM-SHA-512: MSK's recommended auth for application clients.
+# Credentials stored in ASM, synced via ESO into workflow-platform-secrets K8s Secret.
+#
+# Consumer group "argo-events-msk-cg" persists offset across EventSource pod restarts.
+# At-least-once delivery: Kafka consumer group commits offset after EventBus ACK.
+apiVersion: argoproj.io/v1alpha1
+kind: EventSource
+metadata:
+  name: kafka-msk
+  namespace: argo-events
+spec:
+  kafka:
+    data-pipeline-trigger:
+      # MSK bootstrap servers injected from K8s Secret (populated by ESO from ASM).
+      # Format: broker1:9096,broker2:9096,broker3:9096
+      url: "$(MSK_BOOTSTRAP_SERVERS)"
+      topic: bikeleasing.workflow.triggers
+      partition: "0"
+      # Kafka protocol version must match MSK cluster version.
+      # MSK default as of 2024: 3.5.x
+      version: "3.5.0"
+      tls:
+        # MSK uses ACM-issued certs; no custom CA needed (AWS Root CA in trust store)
+        insecure: false
+      sasl:
+        # SCRAM-SHA-512: MSK SASL/SCRAM mechanism. Requires MSK SCRAM user creation
+        # via aws kafka create-scram-secret before deploying this EventSource.
+        mechanism: SCRAM-SHA-512
+        user:
+          name: workflow-platform-secrets
+          key: MSK_SCRAM_USERNAME
+        password:
+          name: workflow-platform-secrets
+          key: MSK_SCRAM_PASSWORD
+      # Consumer group: persists across EventSource restarts for at-least-once delivery
+      consumerGroup:
+        groupName: argo-events-msk-cg
+        rebalanceStrategy: range
+        oldest: false  # Start from latest offset on first connect (no replay of historical events)

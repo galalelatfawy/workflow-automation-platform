@@ -1,0 +1,30 @@
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: workflow-templates-stg
+  namespace: argocd
+  labels:
+    env: stg
+    component: workflow-definitions
+spec:
+  project: workflow-platform
+
+  source:
+    repoURL: https://github.com/bikeleasing/gitops
+    targetRevision: HEAD
+    path: workflow-definitions
+    directory:
+      recurse: true
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo
+
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

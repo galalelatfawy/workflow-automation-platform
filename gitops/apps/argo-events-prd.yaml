@@ -1,0 +1,38 @@
+---
+# ArgoCD Application — argo-events prd
+#
+# Same manual sync policy as argo-workflows-prd.
+# argo-events upgrades require validation of EventBus NATS and Redis connectivity
+# before promoting to prd. selfHeal prevents configuration drift.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argo-events-prd
+  namespace: argocd
+  labels:
+    env: prd
+    component: argo-events
+spec:
+  project: workflow-platform
+
+  source:
+    repoURL: https://github.com/bikeleasing/gitops
+    targetRevision: HEAD
+    path: charts/argo-events
+    helm:
+      valueFiles:
+        - values.yaml
+        - values-prd.yaml
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo-events
+
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+      - PrunePropagationPolicy=foreground
+    managedNamespaceMetadata:
+      labels:
+        environment: prd

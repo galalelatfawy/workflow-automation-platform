@@ -1,0 +1,57 @@
+---
+# Kafka Pipeline Sensor
+#
+# Consumes events from the kafka-msk EventSource (via EventBus NATS JetStream).
+# Triggers the data-pipeline WorkflowTemplate when a message arrives on
+# the bikeleasing.workflow.triggers MSK topic.
+#
+# Message format (expected JSON in Kafka message value):
+#   {"partnerName": "dynamics", "reportDate": "2026-05-31", "requestId": "uuid"}
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: kafka-pipeline-sensor
+  namespace: argo-events
+spec:
+  template:
+    serviceAccountName: operate-workflow-sa
+
+  dependencies:
+    - name: kafka-dep
+      eventSourceName: kafka-msk
+      eventName: data-pipeline-trigger
+
+  triggers:
+    - template:
+        name: submit-data-pipeline
+        k8s:
+          operation: create
+          source:
+            resource:
+              apiVersion: argoproj.io/v1alpha1
+              kind: Workflow
+              metadata:
+                generateName: kafka-pipeline-
+                namespace: argo
+              spec:
+                workflowTemplateRef:
+                  name: data-pipeline
+                arguments:
+                  parameters:
+                    - name: partnerName
+                      value: "dynamics"  # default; overridden below
+                    - name: reportDate
+                      value: ""
+
+          parameters:
+            # Extract partnerName from Kafka message JSON body
+            - src:
+                dependencyName: kafka-dep
+                dataKey: body.partnerName
+              dest: spec.arguments.parameters.0.value
+
+            # Extract reportDate from Kafka message JSON body
+            - src:
+                dependencyName: kafka-dep
+                dataKey: body.reportDate
+              dest: spec.arguments.parameters.1.value

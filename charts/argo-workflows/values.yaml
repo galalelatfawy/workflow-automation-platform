@@ -1,0 +1,158 @@
+# Base values — applied to all environments.
+# Environment-specific overrides live in values-{dev,stg,prd}.yaml.
+# ArgoCD applies: helm install . -f values.yaml -f values-{env}.yaml
+
+global:
+  # env is used in ExternalSecret remoteRef paths and resource names.
+  # Overridden per-env in values-{env}.yaml.
+  env: dev
+
+argo-workflows:
+  # ---------------------------------------------------------------------------
+  # ServiceAccount — managed by our own template (serviceaccount.yaml)
+  # We create it manually so we can attach the IRSA annotation from values.
+  # If the upstream chart creates it, the annotation would be missing.
+  # ---------------------------------------------------------------------------
+  workflow:
+    serviceAccount:
+      create: false
+      name: workflow-controller-sa
+
+  executor:
+    serviceAccount:
+      create: true
+      name: workflow-executor-sa
+
+  # ---------------------------------------------------------------------------
+  # Server (UI + API)
+  # ---------------------------------------------------------------------------
+  server:
+    authModes:
+      - sso  # Only SSO — no token or client-cert fallback in production
+
+    # Dex SSO config — Dex is embedded in argo-server (zero extra components).
+    # Entra ID app registration is single-tenant (signInAudience: AzureADMyOrg)
+    # so only bikeleasing.de identities can authenticate.
+    sso:
+      issuer: https://workflows.bikeleasing.de/dex
+      redirectUrl: https://workflows.bikeleasing.de/oauth2/callback
+      clientId:
+        name: workflow-platform-secrets
+        key: DEX_CLIENT_ID
+      clientSecret:
+        name: workflow-platform-secrets
+        key: DEX_CLIENT_SECRET
+      rbac:
+        enabled: true
+      scopes:
+        - openid
+        - profile
+        - email
+        - groups
+
+    # Group OIDs from Entra ID (replace with actual OIDs from app registration)
+    # role:admin  = full platform management (DevOps team only)
+    # role:submit = trigger workflows + view executions (ops + dev staff)
+    rbac:
+      policy: |
+        g, <ENTRA_ARGO_ADMINS_GROUP_OID>, role:admin
+        g, <ENTRA_ARGO_USERS_GROUP_OID>, role:submit
+
+    dex:
+      enabled: true
+      # Dex config uses ${TENANT_ID} placeholder — injected from K8s Secret at runtime.
+      # DEX_CLIENT_SECRET from workflow-platform-secrets K8s Secret.
+      config: |
+        issuer: https://workflows.bikeleasing.de/dex
+        storage:
+          type: memory
+        web:
+          http: 0.0.0.0:5556
+        connectors:
+          - type: oidc
+            id: entra-id
+            name: Bikeleasing Entra ID
+            config:
+              issuer: https://login.microsoftonline.com/${TENANT_ID}/v2.0
+              clientID: ${ENTRA_CLIENT_ID}
+              clientSecret: ${ENTRA_CLIENT_SECRET}
+              redirectURI: https://workflows.bikeleasing.de/dex/callback
+              # insecureEnableGroups passes group claims through to Argo RBAC.
+              # This is "insecure" only in the sense it requires group claims in the token.
+              # Entra ID must have groupMembershipClaims: SecurityGroup enabled.
+              insecureEnableGroups: true
+              scopes:
+                - openid
+                - profile
+                - email
+                - groups
+        oauth2:
+          skipApprovalScreen: true
+        staticClients:
+          - id: argo-workflows
+            redirectURIs:
+              - https://workflows.bikeleasing.de/oauth2/callback
+            name: Argo Workflows
+            secretEnv: DEX_CLIENT_SECRET
+
+    ingress:
+      enabled: true
+      annotations:
+        kubernetes.io/ingress.class: alb
+        alb.ingress.kubernetes.io/scheme: internet-facing
+        alb.ingress.kubernetes.io/target-type: ip
+        # TLS 1.3 policy — clients < TLS 1.2 blocked (ISO 27001 A.10.1.1)
+        alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+        # Only Cloudflare IPs reach ALB (Cloudflare proxy mode; Cloudflare terminates client TLS)
+        alb.ingress.kubernetes.io/security-groups: <cloudflare-ip-whitelist-sg>
+        alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+        alb.ingress.kubernetes.io/certificate-arn: <ACM_CERT_ARN_workflows.bikeleasing.de>
+      hosts:
+        - workflows.bikeleasing.de
+      paths:
+        - /
+
+  # ---------------------------------------------------------------------------
+  # Controller
+  # ---------------------------------------------------------------------------
+  controller:
+    workflowNamespaces:
+      - argo  # No per-team namespace isolation (confirmed: single shared namespace per env)
+
+    # Datadog autodiscovery annotations for Prometheus metric scraping.
+    # Argo exposes metrics at :9090/metrics.
+    podAnnotations:
+      ad.datadoghq.com/workflow-controller.check_names: '["openmetrics"]'
+      ad.datadoghq.com/workflow-controller.init_configs: '[{}]'
+      ad.datadoghq.com/workflow-controller.instances: |
+        [{"openmetrics_endpoint": "http://%%host%%:9090/metrics",
+          "namespace": "argo_workflows",
+          "metrics": ["argo_workflows_count", "workflow_controller_queue_depth_gauge",
+                      "argo_workflows_error_count", "argo_pod_missing_count"]}]
+
+  # ---------------------------------------------------------------------------
+  # Artifact Repository — S3 PII bucket with IRSA (no static credentials)
+  #
+  # useSDKCreds: true means Argo uses the pod's IRSA credentials (no accessKey/secretKey).
+  # This is the correct pattern — never embed static credentials in values files.
+  # kmsKeyId references the CMK alias for the artifacts bucket.
+  # ---------------------------------------------------------------------------
+  artifactRepository:
+    s3:
+      bucket: bikeleasing-workflows-artifacts-dev  # Overridden in values-{env}.yaml
+      region: eu-central-1
+      useSDKCreds: true  # IRSA: credentials from pod ServiceAccount annotation, not values
+      encryptionOptions:
+        enableEncryption: true
+        kmsKeyId: "alias/workflow-artifacts-pii-dev"  # Overridden per env
+
+  # PodDisruptionBudget — ensures at least 1 controller pod available during node drain
+  controller:
+    pdb:
+      enabled: true
+      minAvailable: 1
+
+# ---------------------------------------------------------------------------
+# IRSA role ARN — set in values-{env}.yaml, injected into ServiceAccount annotation
+# ---------------------------------------------------------------------------
+irsaRoleArn: ""  # e.g. arn:aws:iam::ACCOUNT:role/workflow-controller-irsa-dev

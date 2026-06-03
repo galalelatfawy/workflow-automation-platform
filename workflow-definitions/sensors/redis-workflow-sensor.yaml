@@ -1,0 +1,74 @@
+---
+# Redis Workflow Sensor
+#
+# Consumes events from the redis-webhooks EventSource (via EventBus NATS JetStream).
+# Maps the workflowType field from the Redis Stream message body to the
+# WorkflowTemplate name to execute.
+#
+# Key design: workflowType in the Redis message body determines WHICH workflow
+# template runs. This allows the webhook-gateway to be a generic bridge —
+# callers specify their intent, not the implementation.
+#
+# operate-workflow-sa: ServiceAccount with RBAC permission to create Workflow
+# objects in the argo namespace. Least-privilege: can only create Workflows,
+# not modify templates or delete existing workflows.
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: redis-workflow-sensor
+  namespace: argo-events
+spec:
+  template:
+    serviceAccountName: operate-workflow-sa
+
+  dependencies:
+    - name: redis-dep
+      eventSourceName: redis-webhooks
+      eventName: workflow-trigger
+
+  triggers:
+    - template:
+        name: submit-workflow
+        k8s:
+          operation: create
+          source:
+            resource:
+              apiVersion: argoproj.io/v1alpha1
+              kind: Workflow
+              metadata:
+                # generateName ensures unique workflow name on every trigger
+                generateName: redis-triggered-
+                namespace: argo
+              spec:
+                # workflowTemplateRef.name is overridden by the parameter below.
+                # The default "data-pipeline" is a fallback if workflowType is missing.
+                workflowTemplateRef:
+                  name: data-pipeline
+
+          parameters:
+            # Map workflowType from Redis message body to the WorkflowTemplate name.
+            # Redis message format: XADD stream * workflowType sync-partner payload {...}
+            # dataKey: body.workflowType extracts the value of the "workflowType" field.
+            - src:
+                dependencyName: redis-dep
+                dataKey: body.workflowType
+              dest: spec.workflowTemplateRef.name
+
+            # Pass the full payload as a workflow parameter for step access
+            - src:
+                dependencyName: redis-dep
+                dataKey: body.payload
+              dest: spec.arguments.parameters.0.value
+
+            # Capture the caller identity (Entra ID sub claim, added by webhook-gateway)
+            - src:
+                dependencyName: redis-dep
+                dataKey: body.caller
+              dest: spec.arguments.parameters.1.value
+
+      # Policy: complete = Sensor marks dependency as resolved after workflow creation.
+      # fail: retry trigger on workflow creation failure (e.g., K8s API unavailable).
+      policy:
+        k8s:
+          labels:
+            workflows.argoproj.io/phase: Succeeded

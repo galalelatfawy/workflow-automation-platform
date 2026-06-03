@@ -1,0 +1,50 @@
+---
+# ArgoCD Application — argo-workflows stg
+#
+# Sync policy: AUTOMATED with selfHeal + optional sync window.
+# stg deploys automatically like dev, but a sync window can be configured
+# to block deployments during QA validation periods (e.g., freeze Wednesday-Friday
+# before a prd release). This gives QA a stable environment for regression testing.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argo-workflows-stg
+  namespace: argocd
+  labels:
+    env: stg
+    component: argo-workflows
+  annotations:
+    # Sync window annotation — uncomment and configure to freeze deploys during QA
+    # argocd.argoproj.io/sync-options: "SyncWindow=manual"
+spec:
+  project: workflow-platform
+
+  source:
+    repoURL: https://github.com/bikeleasing/gitops
+    targetRevision: HEAD
+    path: charts/argo-workflows
+    helm:
+      valueFiles:
+        - values.yaml
+        - values-stg.yaml
+
+  destination:
+    server: https://kubernetes.default.svc  # stg cluster API endpoint
+    namespace: argo
+
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+      - PrunePropagationPolicy=foreground
+
+    retry:
+      limit: 5
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 2m

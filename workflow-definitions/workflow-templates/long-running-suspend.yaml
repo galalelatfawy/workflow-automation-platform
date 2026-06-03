@@ -1,0 +1,192 @@
+---
+# Long-Running Suspend WorkflowTemplate
+#
+# Human-in-the-loop pattern with Suspend step.
+# Used for workflows that require external confirmation before proceeding
+# (e.g., partner system must confirm sync completion before we process the response).
+#
+# Suspend behavior:
+#   - Workflow pauses at the suspend step, pod is removed (no resource consumption)
+#   - External system (or human operator) resumes via:
+#       argo resume <workflow-name> -n argo
+#     or via the Argo Server UI "Resume" button
+#   - duration: "72h" auto-resumes after 72 hours if no external signal arrives
+#     Assumption: if partner doesn't confirm within 72h, treat as timeout and
+#     proceed to timeout handling. Confirm timeout policy with business team.
+#
+# Note: Human approval steps are explicitly excluded from PoC scope (confirmed by interviewer).
+# This template demonstrates the capability for post-PoC implementation.
+#
+# Execution cost during suspend: ZERO — no executor pod running, only the Workflow CRD
+# object exists in K8s etcd. Argo controller holds a small in-memory entry only.
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: long-running-suspend
+  namespace: argo
+spec:
+  entrypoint: partner-sync-pipeline
+  serviceAccountName: workflow-executor-sa
+
+  arguments:
+    parameters:
+      - name: partnerName
+        enum:
+          - dynamics
+          - sap
+      - name: syncId
+        value: ""
+
+  templates:
+    # ---------------------------------------------------------------------------
+    # Main pipeline with human-in-the-loop suspension
+    # ---------------------------------------------------------------------------
+    - name: partner-sync-pipeline
+      steps:
+        # Step 1: Initiate sync — call partner API to start the process
+        - - name: initiate-sync
+            template: call-partner-api
+            arguments:
+              parameters:
+                - name: partnerName
+                  value: "{{workflow.parameters.partnerName}}"
+                - name: syncId
+                  value: "{{workflow.parameters.syncId}}"
+
+        # Step 2: Suspend — wait for partner confirmation (max 72h)
+        # Workflow pauses here. Resume via: argo resume <name> -n argo
+        # OR the partner system calls: argo resume via K8s API (webhook callback pattern)
+        - - name: wait-for-partner-confirmation
+            template: suspend-until-confirmed
+
+        # Step 3: Process response — only runs after confirmation or 72h timeout
+        - - name: process-response
+            template: process-and-store
+            arguments:
+              parameters:
+                - name: partnerName
+                  value: "{{workflow.parameters.partnerName}}"
+                - name: syncId
+                  value: "{{workflow.parameters.syncId}}"
+                - name: timedOut
+                  # If resumed by timeout (72h elapsed), treat as partial completion
+                  value: "{{steps.wait-for-partner-confirmation.outputs.parameters.timed-out}}"
+
+    # ---------------------------------------------------------------------------
+    # Step 1: Call partner API
+    # ---------------------------------------------------------------------------
+    - name: call-partner-api
+      inputs:
+        parameters:
+          - name: partnerName
+          - name: syncId
+
+      retryStrategy:
+        limit: "5"
+        retryPolicy: "OnFailure"
+        expression: "lastRetry.exitCode == '429' || lastRetry.exitCode == '503' || lastRetry.exitCode == '1'"
+        backoff:
+          duration: "30s"
+          factor: "2"
+          maxDuration: "10m"
+
+      container:
+        image: bikeleasing/partner-sync:latest
+        command: ["/app/initiate"]
+        args:
+          - "--partner={{inputs.parameters.partnerName}}"
+          - "--sync-id={{inputs.parameters.syncId}}"
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+
+    # ---------------------------------------------------------------------------
+    # Step 2: Suspend — pause and wait for external signal
+    #
+    # duration: "72h" auto-resumes after 72 hours
+    # To resume manually before timeout:
+    #   argo resume <workflow-name> -n argo
+    #   kubectl patch wf <workflow-name> -n argo --type=merge -p '{"spec":{"suspend":false}}'
+    # ---------------------------------------------------------------------------
+    - name: suspend-until-confirmed
+      outputs:
+        parameters:
+          - name: timed-out
+            valueFrom:
+              # If workflow was resumed manually, timed-out = false.
+              # If auto-resumed after 72h, timed-out = true (set by a companion step or default).
+              # In practice, an exit code or annotation from the resume event distinguishes these.
+              default: "false"
+
+      suspend:
+        # Auto-resume after 72h if no external signal arrives.
+        # Business assumption: if partner doesn't confirm within 72h, proceed with timeout handling.
+        # Confirm this policy with business stakeholders before production deployment.
+        duration: "72h"
+
+    # ---------------------------------------------------------------------------
+    # Step 3: Process and store response
+    # ---------------------------------------------------------------------------
+    - name: process-and-store
+      inputs:
+        parameters:
+          - name: partnerName
+          - name: syncId
+          - name: timedOut
+
+      retryStrategy:
+        limit: "3"
+        retryPolicy: "OnFailure"
+        backoff:
+          duration: "15s"
+          factor: "2"
+          maxDuration: "5m"
+
+      container:
+        image: bikeleasing/partner-sync:latest
+        command: ["/app/process"]
+        args:
+          - "--partner={{inputs.parameters.partnerName}}"
+          - "--sync-id={{inputs.parameters.syncId}}"
+          - "--timed-out={{inputs.parameters.timedOut}}"
+        resources:
+          requests:
+            cpu: 100m
+            memory: 256Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+
+  # Notify on timeout or failure
+  onExit: notify-on-outcome
+
+  templates:
+    - name: notify-on-outcome
+      steps:
+        - - name: alert-timeout
+            when: "{{workflow.status}} == Succeeded && steps.wait-for-partner-confirmation.outputs.parameters.timed-out == 'true'"
+            templateRef:
+              name: notify-slack
+              template: send-message
+            arguments:
+              parameters:
+                - name: message
+                  value: "Partner sync timed out after 72h: {{workflow.name}} (partner: {{workflow.parameters.partnerName}}). Processed with timeout flag."
+                - name: channel
+                  value: "#alerts-infra"
+
+          - name: alert-failure
+            when: "{{workflow.status}} == Failed"
+            templateRef:
+              name: notify-slack
+              template: send-message
+            arguments:
+              parameters:
+                - name: message
+                  value: "Long-running sync FAILED: {{workflow.name}} (partner: {{workflow.parameters.partnerName}}). Manual investigation required."
+                - name: channel
+                  value: "#alerts-infra"

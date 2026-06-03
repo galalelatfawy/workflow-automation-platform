@@ -1,0 +1,27 @@
+global:
+  env: stg
+
+argo-events:
+  controller:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+
+eventbus:
+  replicas: 1
+  storageSize: 2Gi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+webhookGateway:
+  imageTag: "1.0.0"
+  replicas: 1

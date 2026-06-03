@@ -1,0 +1,15 @@
+apiVersion: v2
+name: argo-workflows
+description: Argo Workflows deployment for Bikeleasing workflow automation platform
+type: application
+version: 1.0.0
+appVersion: "3.5.10"
+
+# Wrapping the official chart as a dependency allows us to:
+#   1. Add our own templates (ExternalSecret, NetworkPolicy, ServiceAccount)
+#   2. Keep the upstream chart untouched — upgrades via version bump only
+#   3. Layer values.yaml -> values-{env}.yaml cleanly via ArgoCD valueFiles
+dependencies:
+  - name: argo-workflows
+    version: "0.41.11"
+    repository: "https://argoproj.github.io/argo-helm"

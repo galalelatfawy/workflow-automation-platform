@@ -1,0 +1,44 @@
+# Base values for argo-events chart — applied to all environments.
+# Environment overrides in values-{dev,stg,prd}.yaml.
+
+global:
+  env: dev
+
+argo-events:
+  namespace: argo-events
+  singleNamespace: false  # Allow event resources across namespaces if needed later
+
+# ---------------------------------------------------------------------------
+# EventBus (NATS JetStream) — internal transport between EventSource and Sensor
+#
+# Why NATS JetStream and NOT Kafka (MSK) as EventBus:
+#   MSK is used as an EventSource (where events COME FROM).
+#   NATS JetStream is the internal transport (EventBus) between EventSource pods
+#   and Sensor pods. Using MSK for both roles would create tight coupling —
+#   a MSK quota issue in another team's topic could disrupt workflow event delivery.
+#   NATS is lightweight (~128Mi/pod), purpose-built for this Argo Events use case,
+#   and the Argo team's recommended and most-tested EventBus backend.
+# ---------------------------------------------------------------------------
+eventbus:
+  replicas: 1        # Overridden: 3 for prd, 1 for dev/stg
+  storageSize: 2Gi   # Overridden: 5Gi for prd
+
+# ---------------------------------------------------------------------------
+# Webhook Gateway — HTTP -> Redis XADD bridge
+# ---------------------------------------------------------------------------
+webhookGateway:
+  imageTag: "1.0.0"  # Overridden in values-{env}.yaml
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+  ingress:
+    enabled: true
+    host: webhooks.bikeleasing.de
+    certArn: "<ACM_CERT_ARN_webhooks.bikeleasing.de>"
+    cloudflareWhitelistSg: "<cloudflare-ip-whitelist-sg>"

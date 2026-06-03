@@ -1,0 +1,148 @@
+---
+# NetworkPolicy — argo-events namespace
+#
+# Default deny all, then explicitly allow only required egress/ingress paths.
+# argo-events namespace needs different egress than argo namespace:
+#   - Redis (6379): EventSource reads from Redis Streams; webhook-gateway writes XADD
+#   - MSK (9096): Kafka EventSource consumes from MSK topics via SASL_SSL
+#   - NATS (4222): EventSource -> EventBus and Sensor <- EventBus internal transport
+#   - K8s API (443): Sensor must call K8s API to create Workflow objects
+#   - External HTTPS (443): Entra ID JWKS endpoint for webhook-gateway JWT validation
+
+# 1. Default deny all
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: argo-events
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+
+---
+# 2. Allow ALB -> webhook-gateway (inbound webhook triggers from Cloudflare/ALB)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-alb-to-webhook-gateway
+  namespace: argo-events
+spec:
+  podSelector:
+    matchLabels:
+      app: webhook-gateway
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: 8080
+          protocol: TCP
+
+---
+# 3. Allow egress to Redis (EventSource + webhook-gateway)
+# Both EventSource pods and webhook-gateway need port 6379 to ElastiCache
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress-redis
+  namespace: argo-events
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - port: 6379
+          protocol: TCP
+
+---
+# 4. Allow egress to MSK (Kafka EventSource)
+# Port 9096: MSK SASL_SSL listener (SCRAM-SHA-512 auth)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress-msk
+  namespace: argo-events
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - port: 9096
+          protocol: TCP
+
+---
+# 5. Allow egress to NATS JetStream EventBus (internal transport)
+# Port 4222: NATS client protocol
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress-nats-eventbus
+  namespace: argo-events
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - port: 4222
+          protocol: TCP
+
+---
+# 6. Allow egress to K8s API server (Sensor creates Workflow objects)
+# Sensor pods must reach the K8s API server to submit workflow creation requests.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress-k8s-api
+  namespace: argo-events
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: sensor
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - port: 443
+          protocol: TCP
+
+---
+# 7. Allow egress HTTPS for webhook-gateway Entra ID JWKS fetch
+# webhook-gateway caches JWKS from https://login.microsoftonline.com/{tenant}/discovery/v2.0/keys
+# Required for JWT signature validation on every inbound webhook request
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress-https-webhook-gateway
+  namespace: argo-events
+spec:
+  podSelector:
+    matchLabels:
+      app: webhook-gateway
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - port: 443
+          protocol: TCP
+
+---
+# 8. Allow DNS egress (all pods need DNS resolution)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress-dns
+  namespace: argo-events
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP

@@ -1,0 +1,272 @@
+<mxfile host="Electron">
+  <diagram id="data-flow-main" name="Event Data Flow">
+    <mxGraphModel dx="1571" dy="1078" grid="1" gridSize="16" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1400" pageHeight="1440" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" parent="1" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontSize=22;fontStyle=1;" value="Bikeleasing Workflow Platform — Event Data Flow" vertex="1">
+          <mxGeometry height="36" width="800" x="240" y="20" as="geometry" />
+        </mxCell>
+        <mxCell id="sw1" parent="1" style="swimlane;startSize=28;fillColor=#F0F4FF;strokeColor=#6c8ebf;fontStyle=1;fontSize=11;" value="1 · TRIGGERS" vertex="1">
+          <mxGeometry height="112" width="1300" x="40" y="68" as="geometry" />
+        </mxCell>
+        <mxCell id="sw1-webhook" parent="sw1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;" value="REST API / Webhook&#xa;(external producer)" vertex="1">
+          <mxGeometry height="56" width="180" x="80" y="32" as="geometry" />
+        </mxCell>
+        <mxCell id="sw1-cron" parent="sw1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;" value="Cron Schedule" vertex="1">
+          <mxGeometry height="56" width="180" x="560" y="32" as="geometry" />
+        </mxCell>
+        <mxCell id="sw1-pipeline" parent="sw1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;fontSize=11;" value="Data Pipeline Service&#xa;(internal Kafka producer)" vertex="1">
+          <mxGeometry height="56" width="180" x="1040" y="32" as="geometry" />
+        </mxCell>
+        <mxCell id="sw2" parent="1" style="swimlane;startSize=28;fillColor=#E3F2FD;strokeColor=#1565C0;fontStyle=1;fontSize=11;" value="2 · INGEST QUEUES  (AWS — private subnets)" vertex="1">
+          <mxGeometry height="128" width="1300" x="40" y="204" as="geometry" />
+        </mxCell>
+        <mxCell id="sw2-redis" parent="sw2" style="shape=mxgraph.flowchart.database;whiteSpace=wrap;html=1;fillColor=#BBD6F5;strokeColor=#1565C0;fontSize=10;" value="ElastiCache Redis Streams&#xa;stream: bikeleasing-workflow-triggers&#xa;TLS | AUTH token | primary node only" vertex="1">
+          <mxGeometry height="80" width="200" x="60" y="24" as="geometry" />
+        </mxCell>
+        <mxCell id="sw2-cron-note" parent="sw2" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f5f5f5;strokeColor=#bbb;fontColor=#888;dashed=1;fontSize=10;" value="&lt;font style=&quot;font-size: 12px;&quot;&gt;(no queue — EventSource&lt;br&gt;fires on schedule)&lt;/font&gt;" vertex="1">
+          <mxGeometry height="56" width="180" x="680" y="36" as="geometry" />
+        </mxCell>
+        <mxCell id="sw2-msk" parent="sw2" style="shape=mxgraph.flowchart.database;whiteSpace=wrap;html=1;fillColor=#BBD6F5;strokeColor=#1565C0;fontSize=10;" value="Amazon MSK (Kafka)&#xa;SCRAM auth :9096&#xa;existing cluster" vertex="1">
+          <mxGeometry height="80" width="200" x="1040" y="24" as="geometry" />
+        </mxCell>
+        <mxCell id="sw3" parent="1" style="swimlane;startSize=28;fillColor=#FFF3E0;strokeColor=#E65100;fontStyle=1;fontSize=11;" value="3 · ARGO EVENTS — EVENT SOURCES  (namespace: argo-events)" vertex="1">
+          <mxGeometry height="120" width="1300" x="40" y="356" as="geometry" />
+        </mxCell>
+        <mxCell id="sw3-es-redis" parent="sw3" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFE0B2;strokeColor=#E65100;fontSize=10;strokeWidth=2;" value="RedisStream EventSource&#xa;consumer-group: argo-events-cg&#xa;at-least-once delivery" vertex="1">
+          <mxGeometry height="68" width="200" x="60" y="28" as="geometry" />
+        </mxCell>
+        <mxCell id="sw3-es-cron" parent="sw3" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFE0B2;strokeColor=#E65100;fontSize=10;" value="Cron EventSource" vertex="1">
+          <mxGeometry height="56" width="180" x="560" y="36" as="geometry" />
+        </mxCell>
+        <mxCell id="sw3-es-kafka" parent="sw3" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFE0B2;strokeColor=#E65100;fontSize=10;strokeWidth=2;" value="Kafka EventSource&#xa;(MSK SCRAM :9096)" vertex="1">
+          <mxGeometry height="68" width="200" x="1040" y="28" as="geometry" />
+        </mxCell>
+        <mxCell id="sw4" parent="1" style="swimlane;startSize=28;fillColor=#FFE0B2;strokeColor=#BF360C;fontStyle=1;fontSize=11;" value="4 · ARGO EVENTS — EVENT BUS  (namespace: argo-events)" vertex="1">
+          <mxGeometry height="112" width="1300" x="40" y="500" as="geometry" />
+        </mxCell>
+        <mxCell id="sw4-eventbus" parent="sw4" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#BF360C;strokeColor=#7f1303;fontColor=#FFFFFF;fontSize=11;fontStyle=1;strokeWidth=2;" value="EventBus — NATS JetStream&#xa;3 replicas (Raft quorum)  |  PVC: 5 GiB gp3 per pod  |  PDB: minAvailable=2&#xa;CloudEvents transport between EventSources &amp; Sensors" vertex="1">
+          <mxGeometry height="66" width="900" x="200" y="35" as="geometry" />
+        </mxCell>
+        <mxCell id="sw5" parent="1" style="swimlane;startSize=28;fillColor=#FFF3E0;strokeColor=#E65100;fontStyle=1;fontSize=11;" value="5 · ARGO EVENTS — SENSORS  (namespace: argo-events)" vertex="1">
+          <mxGeometry height="120" width="1300" x="40" y="636" as="geometry" />
+        </mxCell>
+        <mxCell id="sw5-sensor-redis" parent="sw5" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFE0B2;strokeColor=#E65100;fontSize=10;strokeWidth=2;" value="Redis Workflow Sensor&#xa;maps body.workflowType → WorkflowTemplate" vertex="1">
+          <mxGeometry height="68" width="210" x="60" y="28" as="geometry" />
+        </mxCell>
+        <mxCell id="sw5-sensor-cron" parent="sw5" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFE0B2;strokeColor=#E65100;fontSize=10;" value="Cron Sensor" vertex="1">
+          <mxGeometry height="56" width="180" x="560" y="36" as="geometry" />
+        </mxCell>
+        <mxCell id="sw5-sensor-kafka" parent="sw5" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFE0B2;strokeColor=#E65100;fontSize=10;strokeWidth=2;" value="Kafka Workflow Sensor" vertex="1">
+          <mxGeometry height="56" width="200" x="1040" y="36" as="geometry" />
+        </mxCell>
+        <mxCell id="sw6" parent="1" style="swimlane;startSize=28;fillColor=#E8F5E9;strokeColor=#2E7D32;fontStyle=1;fontSize=11;" value="6 · WORKFLOW ORCHESTRATION  (namespace: argo)" vertex="1">
+          <mxGeometry height="128" width="1300" x="40" y="780" as="geometry" />
+        </mxCell>
+        <mxCell id="sw6-k8sapi" parent="sw6" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#C8E6C9;strokeColor=#2E7D32;fontSize=10;" value="Kubernetes API Server&#xa;create Workflow CRD" vertex="1">
+          <mxGeometry height="60" width="190" x="160" y="34" as="geometry" />
+        </mxCell>
+        <mxCell id="sw6-wfcrd" parent="sw6" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#A5D6A7;strokeColor=#2E7D32;fontSize=10;" value="Workflow CRD&#xa;(persisted in etcd)" vertex="1">
+          <mxGeometry height="60" width="190" x="555" y="34" as="geometry" />
+        </mxCell>
+        <mxCell id="sw6-wfctrl" parent="sw6" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#A5D6A7;strokeColor=#2E7D32;fontSize=10;strokeWidth=2;" value="Workflow Controller&#xa;(reconciler — Deployment)" vertex="1">
+          <mxGeometry height="60" width="210" x="950" y="34" as="geometry" />
+        </mxCell>
+        <mxCell id="sw7" parent="1" style="swimlane;startSize=28;fillColor=#F3E5F5;strokeColor=#6A1B9A;fontStyle=1;fontSize=11;" value="7 · RUNTIME EXECUTION  (namespace: argo  — ephemeral pods)" vertex="1">
+          <mxGeometry height="120" width="1300" x="40" y="932" as="geometry" />
+        </mxCell>
+        <mxCell id="sw7-exec1" parent="sw7" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E1BEE7;strokeColor=#6A1B9A;dashed=1;fontSize=10;" value="Executor Pod&#xa;Step 1" vertex="1">
+          <mxGeometry height="56" width="150" x="240" y="32" as="geometry" />
+        </mxCell>
+        <mxCell id="sw7-exec2" parent="sw7" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E1BEE7;strokeColor=#6A1B9A;dashed=1;fontSize=10;" value="Executor Pod&#xa;Step 2 … N" vertex="1">
+          <mxGeometry height="56" width="150" x="575" y="32" as="geometry" />
+        </mxCell>
+        <mxCell id="sw7-execexit" parent="sw7" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E1BEE7;strokeColor=#6A1B9A;dashed=1;fontSize=10;" value="Executor Pod&#xa;(onExit handler)" vertex="1">
+          <mxGeometry height="56" width="150" x="910" y="32" as="geometry" />
+        </mxCell>
+        <mxCell id="sw8" parent="1" style="swimlane;startSize=28;fillColor=#FBE9E7;strokeColor=#BF360C;fontStyle=1;fontSize=11;" value="8 · STATEFUL INFRASTRUCTURE &amp; OUTPUTS" vertex="1">
+          <mxGeometry height="144" width="1300" x="40" y="1076" as="geometry" />
+        </mxCell>
+        <mxCell id="sw8-rds" parent="sw8" style="shape=mxgraph.flowchart.database;whiteSpace=wrap;html=1;fillColor=#FFCDD2;strokeColor=#C62828;fontSize=10;" value="RDS PostgreSQL&#xa;Workflow Archive" vertex="1">
+          <mxGeometry height="88" width="160" x="60" y="28" as="geometry" />
+        </mxCell>
+        <mxCell id="sw8-s3pii" parent="sw8" style="shape=mxgraph.flowchart.database;whiteSpace=wrap;html=1;fillColor=#C8E6C9;strokeColor=#2E7D32;fontSize=10;" value="S3 PII Artifacts&#xa;bikeleasing-workflows-artifacts&#xa;KMS CMK | GDPR 365d" vertex="1">
+          <mxGeometry height="88" width="180" x="310" y="28" as="geometry" />
+        </mxCell>
+        <mxCell id="sw8-s3logs" parent="sw8" style="shape=mxgraph.flowchart.database;whiteSpace=wrap;html=1;fillColor=#C8E6C9;strokeColor=#2E7D32;fontSize=10;" value="S3 Operational Logs&#xa;bikeleasing-workflows-logs&#xa;KMS CMK | Glacier 90d" vertex="1">
+          <mxGeometry height="88" width="180" x="580" y="28" as="geometry" />
+        </mxCell>
+        <mxCell id="sw8-slack" parent="sw8" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFCCBC;strokeColor=#BF360C;fontSize=10;" value="Slack&#xa;exit handler notification&#xa;(success / failure)" vertex="1">
+          <mxGeometry height="72" width="180" x="850" y="36" as="geometry" />
+        </mxCell>
+        <mxCell id="sw8-secrets" parent="sw8" style="shape=mxgraph.flowchart.database;whiteSpace=wrap;html=1;fillColor=#FFCDD2;strokeColor=#C62828;fontSize=10;" value="AWS Secrets Manager&#xa;REDIS_AUTH_TOKEN&#xa;MSK_SCRAM_*" vertex="1">
+          <mxGeometry height="88" width="160" x="1110" y="28" as="geometry" />
+        </mxCell>
+        <mxCell id="e1" edge="1" parent="1" source="sw1-webhook" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#1565C0;fontColor=#1565C0;fontStyle=1;fontSize=10;labelBackgroundColor=#F0F4FF;" target="sw2-redis" value="① XADD event">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e2" edge="1" parent="1" source="sw2-redis" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#E65100;fontColor=#E65100;fontStyle=1;fontSize=9;labelBackgroundColor=#FFF3E0;" target="sw3-es-redis" value="② XREADGROUP&#xa;consumer-group: argo-events-cg">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e3" edge="1" parent="1" source="sw3-es-redis" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#BF360C;fontColor=#BF360C;fontStyle=1;fontSize=10;strokeWidth=1;labelBackgroundColor=#FFE0B2;" target="sw4-eventbus" value="③ publish CloudEvent">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="200" y="489" />
+              <mxPoint x="512" y="489" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e4" edge="1" parent="1" source="sw4-eventbus" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#BF360C;fontColor=#BF360C;fontStyle=1;fontSize=10;strokeWidth=1;labelBackgroundColor=#FFE0B2;" target="sw5-sensor-redis" value="④ deliver CloudEvent">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e5" edge="1" parent="1" source="sw5-sensor-redis" style="edgeStyle=orthogonalEdgeStyle;html=1;dashed=1;strokeColor=#2E7D32;fontColor=#2E7D32;fontStyle=1;fontSize=10;labelBackgroundColor=#E8F5E9;" target="sw6-k8sapi" value="⑤ create Workflow CRD">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="205" y="773" />
+              <mxPoint x="272" y="773" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-k8s-crd" edge="1" parent="1" source="sw6-k8sapi" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#2E7D32;fontColor=#2E7D32;fontSize=9;" target="sw6-wfcrd" value="persists">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e6" edge="1" parent="1" source="sw6-wfcrd" style="edgeStyle=orthogonalEdgeStyle;html=1;dashed=1;strokeColor=#2E7D32;fontColor=#2E7D32;fontStyle=1;fontSize=10;labelBackgroundColor=#E8F5E9;" target="sw6-wfctrl" value="⑥ reconcile (watch)">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e7" edge="1" parent="1" source="sw6-wfctrl" style="edgeStyle=orthogonalEdgeStyle;html=1;dashed=1;strokeColor=#6A1B9A;fontColor=#6A1B9A;fontStyle=1;fontSize=10;labelBackgroundColor=#F3E5F5;" target="sw7-exec2" value="⑦ spawn executor pod(s)">
+          <mxGeometry relative="1" x="-0.1071" y="16" as="geometry">
+            <mxPoint as="offset" />
+            <Array as="points">
+              <mxPoint x="1095" y="880" />
+              <mxPoint x="690" y="880" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e8" edge="1" parent="1" source="sw7-execexit" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#BF360C;fontColor=#BF360C;fontStyle=1;fontSize=10;labelBackgroundColor=#FBE9E7;" target="sw8-slack" value="⑧ Slack notification&#xa;(success / failure)">
+          <mxGeometry relative="1" x="0.3285" y="-37" as="geometry">
+            <mxPoint x="1" y="-10" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="ek1" edge="1" parent="1" source="sw1-pipeline" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#1565C0;fontColor=#1565C0;fontSize=9;" target="sw2-msk" value="produce (Kafka)">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ek2" edge="1" parent="1" source="sw2-msk" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#E65100;fontColor=#E65100;fontSize=9;" target="sw3-es-kafka" value="consume SCRAM">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ek3" edge="1" parent="1" source="sw3-es-kafka" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#BF360C;fontColor=#BF360C;fontSize=9;" target="sw4-eventbus" value="CloudEvent">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1180" y="494" />
+              <mxPoint x="1008" y="494" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="ek4" edge="1" parent="1" source="sw4-eventbus" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#BF360C;fontColor=#BF360C;fontSize=9;" target="sw5-sensor-kafka" value="CloudEvent">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ek5" edge="1" parent="1" source="sw5-sensor-kafka" style="edgeStyle=orthogonalEdgeStyle;html=1;dashed=1;strokeColor=#2E7D32;fontColor=#2E7D32;fontSize=9;" target="sw6-k8sapi" value="create Workflow">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1180" y="736" />
+              <mxPoint x="295" y="736" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="ec1" edge="1" parent="1" source="sw1-cron" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#E65100;fontColor=#E65100;fontSize=9;" target="sw3-es-cron" value="schedule">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ec2" edge="1" parent="1" source="sw3-es-cron" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#BF360C;fontColor=#BF360C;fontSize=9;" target="sw4-eventbus" value="CloudEvent">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ec3" edge="1" parent="1" source="sw4-eventbus" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#BF360C;fontColor=#BF360C;fontSize=9;" target="sw5-sensor-cron" value="CloudEvent">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ec4" edge="1" parent="1" source="sw5-sensor-cron" style="edgeStyle=orthogonalEdgeStyle;html=1;dashed=1;strokeColor=#2E7D32;fontColor=#2E7D32;fontSize=9;" target="sw6-k8sapi" value="create Workflow">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="336" y="700" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="eo1" edge="1" parent="1" source="sw7-exec1" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#BF360C;fontColor=#BF360C;fontSize=9;" target="sw8-rds" value="archive history">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="eo2" edge="1" parent="1" source="sw7-exec1" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#BF360C;fontColor=#BF360C;fontSize=9;" target="sw8-s3pii" value="write artifact (PII)">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="eo3" edge="1" parent="1" source="sw7-exec2" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#BF360C;fontColor=#BF360C;fontSize=9;" target="sw8-s3logs" value="write logs">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ecred1" edge="1" parent="1" source="sw3-es-redis" style="edgeStyle=orthogonalEdgeStyle;html=1;dashed=1;strokeColor=#999;fontColor=#777;fontSize=9;" target="sw8-secrets" value="fetch REDIS_AUTH_TOKEN">
+          <mxGeometry relative="1" x="-0.1978" y="16" as="geometry">
+            <mxPoint as="offset" />
+            <Array as="points">
+              <mxPoint x="336" y="418" />
+              <mxPoint x="336" y="464" />
+              <mxPoint x="1360" y="464" />
+              <mxPoint x="1360" y="1148" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="ecred2" edge="1" parent="1" source="sw3-es-kafka" style="edgeStyle=orthogonalEdgeStyle;html=1;dashed=1;strokeColor=#999;fontColor=#777;fontSize=9;" target="sw8-secrets" value="fetch MSK_SCRAM_*">
+          <mxGeometry relative="1" x="-0.8961" y="-14" as="geometry">
+            <mxPoint as="offset" />
+            <Array as="points">
+              <mxPoint x="1392" y="418" />
+              <mxPoint x="1392" y="1148" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="legend-bg" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f9f9f9;strokeColor=#aaa;" value="" vertex="1">
+          <mxGeometry height="116" width="640" x="40" y="1244" as="geometry" />
+        </mxCell>
+        <mxCell id="legend-title" parent="1" style="text;html=1;strokeColor=none;fillColor=none;align=left;fontStyle=1;fontSize=12;" value="Legend" vertex="1">
+          <mxGeometry height="20" width="80" x="56" y="1252" as="geometry" />
+        </mxCell>
+        <mxCell id="leg-s" edge="1" parent="1" style="endArrow=block;endFill=1;html=1;strokeColor=#333;" value="">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="60" y="1294" as="sourcePoint" />
+            <mxPoint x="130" y="1294" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="leg-sl" parent="1" style="text;html=1;strokeColor=none;fillColor=none;align=left;fontSize=10;" value="Data flow (solid)" vertex="1">
+          <mxGeometry height="20" width="140" x="136" y="1284" as="geometry" />
+        </mxCell>
+        <mxCell id="leg-d" edge="1" parent="1" style="endArrow=block;endFill=0;dashed=1;html=1;strokeColor=#333;" value="">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="60" y="1318" as="sourcePoint" />
+            <mxPoint x="130" y="1318" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="leg-dl" parent="1" style="text;html=1;strokeColor=none;fillColor=none;align=left;fontSize=10;" value="Control flow (dashed)" vertex="1">
+          <mxGeometry height="20" width="160" x="136" y="1308" as="geometry" />
+        </mxCell>
+        <mxCell id="leg-c1" parent="1" style="rounded=1;html=1;fillColor=#F0F4FF;strokeColor=#6c8ebf;fontSize=10;" value="External / Edge" vertex="1">
+          <mxGeometry height="24" width="130" x="316" y="1272" as="geometry" />
+        </mxCell>
+        <mxCell id="leg-c2" parent="1" style="rounded=1;html=1;fillColor=#FFF3E0;strokeColor=#E65100;fontSize=10;" value="Argo Events" vertex="1">
+          <mxGeometry height="24" width="130" x="316" y="1304" as="geometry" />
+        </mxCell>
+        <mxCell id="leg-c3" parent="1" style="rounded=1;html=1;fillColor=#E8F5E9;strokeColor=#2E7D32;fontSize=10;" value="Argo Workflows" vertex="1">
+          <mxGeometry height="24" width="130" x="316" y="1336" as="geometry" />
+        </mxCell>
+        <mxCell id="leg-c4" parent="1" style="rounded=1;dashed=1;html=1;fillColor=#F3E5F5;strokeColor=#6A1B9A;fontSize=10;" value="Runtime (ephemeral)" vertex="1">
+          <mxGeometry height="24" width="148" x="462" y="1272" as="geometry" />
+        </mxCell>
+        <mxCell id="leg-c5" parent="1" style="rounded=1;html=1;fillColor=#FBE9E7;strokeColor=#BF360C;fontSize=10;" value="Stateful Infra / Outputs" vertex="1">
+          <mxGeometry height="24" width="148" x="462" y="1304" as="geometry" />
+        </mxCell>
+        <mxCell id="leg-c6" parent="1" style="rounded=1;html=1;fillColor=#E3F2FD;strokeColor=#1565C0;fontSize=10;" value="Ingest Queues (AWS)" vertex="1">
+          <mxGeometry height="24" width="148" x="462" y="1336" as="geometry" />
+        </mxCell>
+        <mxCell id="crit-note" parent="1" style="text;html=1;strokeColor=none;fillColor=none;align=left;fontSize=10;fontStyle=2;" value="① – ⑧  Critical path:  REST/Webhook → XADD Redis Stream → XREADGROUP EventSource → CloudEvent → NATS EventBus → Sensor → K8s API → Workflow CRD → Controller reconcile → Executor pods → Slack" vertex="1">
+          <mxGeometry height="40" width="620" x="316" y="1376" as="geometry" />
+        </mxCell>
+        <mxCell id="parallel-note" parent="1" style="text;html=1;strokeColor=none;fillColor=none;align=left;fontSize=10;" value="Parallel flows:&#xa;• Kafka/MSK path (right column) shares EventBus + Workflow Controller&#xa;• Cron path (centre column) bypasses ingest queue — EventSource fires on schedule" vertex="1">
+          <mxGeometry height="48" width="580" x="700" y="1310" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

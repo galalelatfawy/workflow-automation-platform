@@ -1,0 +1,33 @@
+---
+# EventBus — NATS JetStream
+#
+# The EventBus is the internal transport between EventSource pods and Sensor pods.
+# It is NOT the same as the external event queues (Redis Streams for webhooks, MSK for Kafka).
+#
+# NATS JetStream StatefulSet with gp3 PVCs provides at-least-once delivery
+# and message replay on recovery. Losing a NATS pod is non-fatal if quorum is maintained.
+# Losing all NATS pods is recoverable: EventSources re-read from their sources
+# (Redis Streams via consumer group offset, MSK via consumer group offset).
+#
+# prd: 3 replicas (quorum) — tolerates 1 simultaneous pod failure
+# dev/stg: 1 replica — cost saving; no HA needed for non-prod
+apiVersion: argoproj.io/v1alpha1
+kind: EventBus
+metadata:
+  name: default
+  namespace: argo-events
+spec:
+  jetstream:
+    version: "2.9.16"
+    replicas: {{ .Values.eventbus.replicas }}
+    persistence:
+      # gp3 StorageClass: EBS CSI driver confirmed installed (per infrastructure constraints)
+      # gp3 baseline: 3000 IOPS, 125 MB/s throughput — sufficient for message journal writes
+      storageClassName: gp3
+      accessMode: ReadWriteOnce
+      volumeSize: {{ .Values.eventbus.storageSize }}
+    containerTemplate:
+      {{- if .Values.eventbus.resources }}
+      resources:
+        {{- toYaml .Values.eventbus.resources | nindent 8 }}
+      {{- end }}

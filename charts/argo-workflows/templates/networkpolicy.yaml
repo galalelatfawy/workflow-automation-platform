@@ -1,0 +1,120 @@
+---
+# NetworkPolicy — argo namespace
+#
+# Default deny all ingress and egress, then explicitly allow only required paths.
+# This is defense-in-depth against lateral movement: a compromised executor pod
+# cannot reach Redis, MSK, or other EKS namespaces directly.
+#
+# Note on S3 egress: S3 is accessed via VPC endpoint (Gateway endpoint).
+# Gateway endpoints use route table routing, not ENI/SG — so the destination
+# is the S3 prefix list (pl-xxxxxxxxxx), not a CIDR. The egress rule allows
+# port 443 to any IP; the route table constraint limits this to VPC endpoint only
+# (no internet route in private subnets). This is the correct approach for S3 VPC endpoints.
+
+# 1. Default deny all
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: argo
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+
+---
+# 2. Allow ALB -> argo-server (Argo UI and API)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-alb-to-argo-server
+  namespace: argo
+spec:
+  podSelector:
+    matchLabels:
+      app: argo-server
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - port: 2746
+          protocol: TCP
+
+---
+# 3. Allow egress to RDS PostgreSQL
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress-rds
+  namespace: argo
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: argo-workflows
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - port: 5432
+          protocol: TCP
+
+---
+# 4. Allow egress to S3 (via VPC endpoint, port 443)
+# and external HTTPS for HTTP template steps (Slack API).
+# Both use port 443; separated by comment for clarity.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress-https
+  namespace: argo
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: argo-workflows
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - port: 443
+          protocol: TCP
+
+---
+# 5. Allow DNS egress (required for all pods — service discovery, FQDN resolution)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress-dns
+  namespace: argo
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+
+---
+# 6. Allow argo-server -> workflow-controller (internal gRPC/HTTP on cluster network)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-internal-argo
+  namespace: argo
+spec:
+  podSelector:
+    matchLabels:
+      app: workflow-controller
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: argo-server
+      ports:
+        - port: 6060
+          protocol: TCP

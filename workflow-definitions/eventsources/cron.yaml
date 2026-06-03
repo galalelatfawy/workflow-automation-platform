@@ -1,0 +1,31 @@
+---
+# Cron EventSource — scheduled triggers
+#
+# Used for: daily/weekly scheduled reports that run on a fixed schedule
+# regardless of external events. Complements Redis Streams (ad-hoc) and
+# Kafka (domain events) with time-based triggers.
+#
+# Schedule: "0 6 * * 1-5" = weekdays at 06:00 UTC (08:00 CET / 07:00 CEST).
+# Rationale: Reports generated before the 08:00 CET business peak so they are
+# ready when staff arrive. Weekdays only (no weekend reports).
+#
+# Argo Events Cron EventSource uses standard 6-field cron (seconds optional).
+# Timezone: UTC — all cron expressions in UTC, document CET/CEST conversion in team docs.
+apiVersion: argoproj.io/v1alpha1
+kind: EventSource
+metadata:
+  name: cron-triggers
+  namespace: argo-events
+spec:
+  calendar:
+    scheduled-reports:
+      # Weekdays at 06:00 UTC (08:00 CET, 07:00 CEST during summer time)
+      # Adjust when EU daylight saving time boundary matters for business requirements
+      schedule: "0 6 * * 1-5"
+      # interval: alternative to schedule for relative timing (e.g., "24h" = every 24 hours)
+      # Use schedule for absolute time; interval for relative frequency
+      timezone: "UTC"
+      # metadata passed to the Sensor as event body — used in Sensor trigger parameters
+      metadata:
+        trigger-type: "scheduled-report"
+        report-requester: "cron"

@@ -1,0 +1,165 @@
+---
+# Sync Retry WorkflowTemplate
+#
+# External API sync with full retry strategy and memoization.
+# Used for partner data synchronization (Dynamics CRM, SAP, manual upload endpoints).
+#
+# Retry design (from plan2.md):
+#   - 5 retries max
+#   - Expression-based: only retry on exit codes 429 (rate limit) and 503 (unavailable)
+#     and 1 (generic app error). Exit code 2 (auth error) is NOT retried — retrying
+#     a failed auth request burns retries and triggers API lockouts.
+#   - Exponential backoff: 30s -> 60s -> 120s -> 240s -> 480s (max 10m per plan2.md)
+#
+# Memoization on fetch step: if the workflow is retried (e.g., fetch succeeded,
+# store failed), the fetch step re-uses its cached result. This reduces API calls
+# during retry loops and avoids hitting partner rate limits.
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: sync-retry
+  namespace: argo
+spec:
+  entrypoint: sync-pipeline
+  serviceAccountName: workflow-executor-sa
+
+  arguments:
+    parameters:
+      - name: partnerName
+        enum:
+          - dynamics
+          - sap
+          - manual
+      - name: syncDate
+        value: ""
+      - name: resourceType
+        value: "contracts"
+
+  templates:
+    - name: sync-pipeline
+      steps:
+        - - name: fetch-from-partner
+            template: fetch-from-partner
+            arguments:
+              parameters:
+                - name: partnerName
+                  value: "{{workflow.parameters.partnerName}}"
+                - name: syncDate
+                  value: "{{workflow.parameters.syncDate}}"
+                - name: resourceType
+                  value: "{{workflow.parameters.resourceType}}"
+
+        - - name: sync-to-internal
+            template: sync-to-internal
+            arguments:
+              parameters:
+                - name: partnerName
+                  value: "{{workflow.parameters.partnerName}}"
+              artifacts:
+                - name: partner-data
+                  from: "{{steps.fetch-from-partner.outputs.artifacts.partner-data}}"
+
+    # ---------------------------------------------------------------------------
+    # Fetch step with memoization
+    # ---------------------------------------------------------------------------
+    - name: fetch-from-partner
+      inputs:
+        parameters:
+          - name: partnerName
+          - name: syncDate
+          - name: resourceType
+
+      # Memoization: skip re-fetch if this combination was already fetched today.
+      # Key = partnerName + syncDate + resourceType. TTL = 24h.
+      # ConfigMap "sync-cache" stores memoize keys — created by Argo automatically.
+      memoize:
+        key: "sync-{{inputs.parameters.partnerName}}-{{inputs.parameters.syncDate}}-{{inputs.parameters.resourceType}}"
+        cache:
+          configMap:
+            name: sync-cache
+        maxAge: "24h"
+
+      retryStrategy:
+        limit: "5"
+        retryPolicy: "OnFailure"
+        # Only retry on: rate limit (429), service unavailable (503), generic error (1)
+        # Auth errors (2+) are fatal — retrying will NOT fix a bad token
+        expression: "lastRetry.exitCode == '429' || lastRetry.exitCode == '503' || lastRetry.exitCode == '1'"
+        backoff:
+          duration: "30s"
+          factor: "2"
+          maxDuration: "10m"
+
+      container:
+        image: bikeleasing/partner-sync:latest
+        command: ["/app/fetch"]
+        args:
+          - "--partner={{inputs.parameters.partnerName}}"
+          - "--date={{inputs.parameters.syncDate}}"
+          - "--resource={{inputs.parameters.resourceType}}"
+          - "--output=/tmp/partner-data.json"
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+
+      outputs:
+        artifacts:
+          - name: partner-data
+            path: /tmp/partner-data.json
+            s3:
+              key: "{{workflow.name}}/partner-data.json"
+
+    # ---------------------------------------------------------------------------
+    # Sync step — store fetched data into internal systems
+    # ---------------------------------------------------------------------------
+    - name: sync-to-internal
+      inputs:
+        parameters:
+          - name: partnerName
+        artifacts:
+          - name: partner-data
+            path: /tmp/partner-data.json
+
+      retryStrategy:
+        limit: "3"
+        retryPolicy: "OnFailure"
+        backoff:
+          duration: "15s"
+          factor: "2"
+          maxDuration: "5m"
+
+      container:
+        image: bikeleasing/partner-sync:latest
+        command: ["/app/sync"]
+        args:
+          - "--input=/tmp/partner-data.json"
+          - "--partner={{inputs.parameters.partnerName}}"
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+
+  # Notify on failure after all retries exhausted
+  onExit: notify-on-outcome
+
+  templates:
+    - name: notify-on-outcome
+      steps:
+        - - name: alert-failure
+            when: "{{workflow.status}} == Failed"
+            templateRef:
+              name: notify-slack
+              template: send-message
+            arguments:
+              parameters:
+                - name: message
+                  value: "Sync FAILED after all retries: {{workflow.name}} (partner: {{workflow.parameters.partnerName}}, date: {{workflow.parameters.syncDate}}). Manual intervention required."
+                - name: channel
+                  value: "#alerts-infra"

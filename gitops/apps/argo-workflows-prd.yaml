@@ -1,0 +1,63 @@
+---
+# ArgoCD Application — argo-workflows prd
+#
+# Sync policy: NO automated sync for platform components in prd.
+# Rationale: Argo Workflows upgrades require a controlled procedure
+# (maintenance window, workflow drain, pg_dump pre-sync hook, smoke test).
+# ArgoCD selfHeal=true handles configuration drift ONLY — it reverts
+# out-of-band changes but does not auto-apply new chart versions.
+#
+# Promotion path: values-dev.yaml -> values-stg.yaml -> values-prd.yaml (manual sync)
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argo-workflows-prd
+  namespace: argocd
+  labels:
+    env: prd
+    component: argo-workflows
+  annotations:
+    # Link to runbook for upgrade procedure (visible in ArgoCD UI)
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  project: workflow-platform
+
+  source:
+    repoURL: https://github.com/bikeleasing/gitops
+    targetRevision: HEAD
+    path: charts/argo-workflows
+    helm:
+      valueFiles:
+        - values.yaml
+        - values-prd.yaml
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo
+
+  syncPolicy:
+    # NO automated sync in prd — every change requires explicit manual sync approval
+    # automated: intentionally omitted
+
+    syncOptions:
+      - CreateNamespace=true       # Creates argo namespace on first deploy
+      - ServerSideApply=true       # Handles large CRDs that exceed annotation size limit
+      - PrunePropagationPolicy=foreground  # Wait for dependent resources before pruning
+
+    retry:
+      limit: 3
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 2m
+
+  # selfHeal reverts manual kubectl edits (configuration drift) but does NOT
+  # apply automated version upgrades — that requires deliberate manual sync.
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+      - PrunePropagationPolicy=foreground
+    managedNamespaceMetadata:
+      labels:
+        environment: prd

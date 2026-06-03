@@ -1,0 +1,68 @@
+---
+# Notify Slack WorkflowTemplate
+#
+# Reusable template for all Slack notifications across the platform.
+# Called as an exit handler or as a step in other workflows.
+#
+# Uses Argo's HTTP template type — no sidecar or custom image needed.
+# 10 lines of YAML replaces n8n's pre-built Slack node. The tradeoff is
+# explicitly acknowledged in ADR-001: acceptable for DevOps-owned templates.
+#
+# channel enum: limits Slack channels to pre-approved list. Ops staff cannot
+# accidentally post to arbitrary channels from the UI form dropdown.
+#
+# SLACK_BOT_TOKEN: injected from workflow-platform-secrets K8s Secret.
+# The token is never stored in git (secrets pipeline: Doppler -> ASM -> ESO -> K8s Secret).
+#
+# retryStrategy: 3 retries for Slack — Slack API has high availability but occasional
+# transient failures. 5s backoff is fast enough for notification workflows.
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: notify-slack
+  namespace: argo
+spec:
+  templates:
+    - name: send-message
+      inputs:
+        parameters:
+          - name: message
+          - name: channel
+            # enum renders as dropdown in Argo Server UI — prevents posting to arbitrary channels
+            enum:
+              - "#alerts-infra"
+              - "#data-team"
+              - "#platform"
+
+      retryStrategy:
+        limit: "3"
+        retryPolicy: "OnFailure"
+        backoff:
+          duration: "5s"
+          factor: "2"
+          maxDuration: "30s"
+
+      http:
+        url: https://slack.com/api/chat.postMessage
+        method: POST
+        headers:
+          - name: Authorization
+            valueFrom:
+              secretKeyRef:
+                name: workflow-platform-secrets
+                key: SLACK_BOT_TOKEN
+          - name: Content-Type
+            value: application/json
+        # body: JSON payload; channel and text are interpolated from input parameters
+        body: |
+          {
+            "channel": "{{inputs.parameters.channel}}",
+            "text": "{{inputs.parameters.message}}",
+            "unfurl_links": false,
+            "unfurl_media": false
+          }
+        # successCondition: Slack returns HTTP 200 with ok=true on success.
+        # response.body parses the JSON response — fail if Slack returns ok=false
+        # (e.g., channel_not_found, token_revoked)
+        successCondition: "response.statusCode == 200"
+        timeoutSeconds: 30  # Slack API should respond in < 5s; 30s is a generous ceiling

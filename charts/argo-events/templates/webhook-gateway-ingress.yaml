@@ -1,0 +1,51 @@
+---
+# ALB Ingress — webhook-gateway
+#
+# Cloudflare proxy mode: Cloudflare terminates client TLS, re-encrypts to ALB origin.
+# ALB security group whitelists Cloudflare IP ranges — direct internet access to ALB is blocked.
+# TLS 1.3 policy: rejects clients below TLS 1.2 (ISO 27001 A.10.1.1).
+#
+# Path: /trigger only — webhook-gateway serves a single endpoint, no admin UI.
+# Reject all other paths at ALB level (ALB returns 404 for unmatched paths).
+{{- if .Values.webhookGateway.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: webhook-gateway
+  namespace: argo-events
+  labels:
+    app: webhook-gateway
+    app.kubernetes.io/managed-by: helm
+  annotations:
+    kubernetes.io/ingress.class: alb
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    # target-type: ip — pods are registered directly in ALB target group (no NodePort hop)
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/certificate-arn: {{ .Values.webhookGateway.ingress.certArn }}
+    # TLS 1.3 cipher policy — requires TLS 1.2+ on all connections
+    alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+    # Only Cloudflare IPs; all direct internet IPs are denied at SG level
+    alb.ingress.kubernetes.io/security-groups: {{ .Values.webhookGateway.ingress.cloudflareWhitelistSg }}
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    # Health check: ALB probes /healthz to determine target health
+    alb.ingress.kubernetes.io/healthcheck-path: /healthz
+    alb.ingress.kubernetes.io/healthcheck-port: "8080"
+    alb.ingress.kubernetes.io/success-codes: "200"
+    # Access logs to S3 — required for ISO 27001 audit trail (A.12.4.1)
+    alb.ingress.kubernetes.io/load-balancer-attributes: >-
+      access_logs.s3.enabled=true,
+      access_logs.s3.bucket=bikeleasing-workflows-logs-{{ .Values.global.env }},
+      access_logs.s3.prefix=alb/webhook-gateway
+spec:
+  rules:
+    - host: {{ .Values.webhookGateway.ingress.host }}
+      http:
+        paths:
+          - path: /trigger
+            pathType: Prefix
+            backend:
+              service:
+                name: webhook-gateway
+                port:
+                  number: 80
+{{- end }}

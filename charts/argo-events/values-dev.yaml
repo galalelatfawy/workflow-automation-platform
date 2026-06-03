@@ -1,0 +1,28 @@
+global:
+  env: dev
+
+argo-events:
+  controller:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+
+# Single NATS replica for dev — no HA needed, PVC loss is acceptable in dev
+eventbus:
+  replicas: 1
+  storageSize: 1Gi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+webhookGateway:
+  imageTag: "1.0.0"
+  replicas: 1

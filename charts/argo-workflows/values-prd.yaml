@@ -1,0 +1,31 @@
+global:
+  env: prd
+
+argo-workflows:
+  controller:
+    replicas: 2  # 2 replicas: one active, one hot-standby (leader election via k8s lease)
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+  server:
+    replicas: 2  # 2 replicas for HA: argo-server is stateless (session state in Dex)
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+  artifactRepository:
+    s3:
+      bucket: bikeleasing-workflows-artifacts-prd
+      region: eu-central-1
+      kmsKeyId: "alias/workflow-artifacts-pii-prd"
+
+irsaRoleArn: "arn:aws:iam::ACCOUNT_ID_PRD:role/workflow-controller-irsa-prd"

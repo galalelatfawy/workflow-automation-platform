@@ -1,0 +1,91 @@
+---
+# Redis Streams EventSource
+#
+# Architecture: ElastiCache Redis -> [this EventSource] -> EventBus (NATS) -> Sensor -> Workflow
+#
+# spec.redisStream (not spec.redis) provides at-least-once delivery:
+#   - Consumer groups persist across EventSource pod restarts
+#   - Messages replayed from last ACK'd offset on recovery
+#   - Only 1 EventSource pod active at a time (Active-Passive via leader election)
+#     Scale for failover (hot standby), NOT throughput
+#
+# IMPORTANT: The Redis stream "bikeleasing-workflow-triggers" must exist BEFORE
+# this EventSource starts — it does NOT auto-create streams.
+# The ArgoCD pre-sync hook Job below creates it on first deploy.
+#
+# Pre-sync hook: ArgoCD runs this Job before applying the EventSource.
+# The Job uses redis-cli XADD to create the stream entry (init record).
+# "argocd.argoproj.io/hook: PreSync" ensures this runs before EventSource pods start.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: redis-stream-init
+  namespace: argo-events
+  annotations:
+    # ArgoCD pre-sync hook: runs before the EventSource is created/updated
+    argocd.argoproj.io/hook: PreSync
+    # Delete the Job after successful completion (keep failed jobs for debugging)
+    argocd.argoproj.io/hook-delete-policy: HookSucceeded
+spec:
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: redis-stream-init
+          image: redis:7.1-alpine
+          command:
+            - sh
+            - -c
+            - |
+              # XADD with explicit id "*" creates the stream if it doesn't exist.
+              # If the stream already exists, this adds an init record (harmless).
+              # --tls and --insecure: ElastiCache uses AWS-managed TLS cert, not CA-signed.
+              redis-cli \
+                -h $(REDIS_HOST) \
+                -p 6379 \
+                --tls \
+                --insecure \
+                -a $(REDIS_AUTH_TOKEN) \
+                XADD bikeleasing-workflow-triggers '*' init true creator argocd-pre-sync
+          env:
+            - name: REDIS_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: workflow-platform-secrets
+                  key: REDIS_HOST
+            - name: REDIS_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: workflow-platform-secrets
+                  key: REDIS_AUTH_TOKEN
+
+---
+# Redis Streams EventSource
+#
+# hostAddress: primary endpoint of ElastiCache (NOT reader endpoint).
+# RedisStream EventSource uses XREADGROUP which requires a write-capable connection.
+# Always use primary_endpoint_address from Terraform output.
+apiVersion: argoproj.io/v1alpha1
+kind: EventSource
+metadata:
+  name: redis-webhooks
+  namespace: argo-events
+spec:
+  redisStream:
+    workflow-trigger:
+      # Primary endpoint injected via ConfigMap (set from Terraform output in CI).
+      # Do NOT hard-code the endpoint — it changes if ElastiCache is replaced.
+      hostAddress: "$(REDIS_HOST):6379"
+      db: 0
+      streams:
+        # Stream name must match what webhook-gateway does XADD on.
+        # Must pre-exist — see pre-sync hook Job above.
+        - bikeleasing-workflow-triggers
+      maxMsgCountPerRead: 10  # Batch size per XREADGROUP call; 10 is safe for <100 events/day
+      password:
+        name: workflow-platform-secrets
+        key: REDIS_AUTH_TOKEN
+      tls:
+        # ElastiCache uses AWS Certificate Manager cert — insecure=true skips CA validation.
+        # For mutual TLS, set caCertSecret to your custom CA.
+        insecure: true

@@ -1,0 +1,123 @@
+---
+# Webhook Gateway — HTTP -> Redis XADD bridge
+#
+# Purpose: External producers (Dynamics CRM, partner systems, CI/CD) cannot reach
+# ElastiCache Redis directly — Redis is in private subnets, RESP protocol only.
+# The gateway bridges inbound HTTPS -> Redis XADD, with Entra ID JWT validation.
+#
+# Authentication: Entra ID Bearer JWT (client_credentials grant)
+#   Caller: POST https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token
+#   Gateway validates: issuer, audience, signature (JWKS cached 1h), roles claim
+#   Required role: "WorkflowTrigger" app role on webhook-gateway-server registration
+#
+# Error responses:
+#   401 — missing or malformed token
+#   403 — valid token, missing WorkflowTrigger role
+#   422 — body missing required workflowType field
+#   502 — Redis XADD failed (caller should retry with exponential backoff)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webhook-gateway
+  namespace: argo-events
+  labels:
+    app: webhook-gateway
+    app.kubernetes.io/managed-by: helm
+spec:
+  replicas: {{ .Values.webhookGateway.replicas | default 1 }}
+  selector:
+    matchLabels:
+      app: webhook-gateway
+  template:
+    metadata:
+      labels:
+        app: webhook-gateway
+      annotations:
+        # Force pod restart when secret values change (ESO refreshes secrets)
+        # This annotation is manually bumped in CI after a secrets rotation.
+        checksum/secrets: "placeholder-updated-on-rotation"
+    spec:
+      serviceAccountName: webhook-gateway-sa
+
+      # Explicitly prevent privilege escalation
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 2000
+
+      containers:
+        - name: gateway
+          image: bikeleasing/webhook-gateway:{{ .Values.webhookGateway.imageTag }}
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - containerPort: 8080
+              name: http
+
+          env:
+            # Redis primary endpoint — MUST be the primary (not reader) for XADD writes
+            - name: REDIS_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: workflow-platform-secrets
+                  key: REDIS_HOST
+
+            - name: REDIS_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: workflow-platform-secrets
+                  key: REDIS_AUTH_TOKEN
+
+            # Entra ID JWT validation config
+            - name: ENTRA_TENANT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: webhook-gateway-secrets
+                  key: ENTRA_TENANT_ID
+
+            - name: ENTRA_AUDIENCE
+              valueFrom:
+                secretKeyRef:
+                  name: webhook-gateway-secrets
+                  key: ENTRA_AUDIENCE
+
+            # Redis stream name — non-secret, hardcoded per environment convention
+            - name: REDIS_STREAM_NAME
+              value: "bikeleasing-workflow-triggers"
+
+            - name: REDIS_PORT
+              value: "6379"
+
+            - name: REDIS_TLS
+              value: "true"  # ElastiCache has transit_encryption_enabled = true
+
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            failureThreshold: 3
+
+          resources:
+            requests:
+              cpu: {{ .Values.webhookGateway.resources.requests.cpu }}
+              memory: {{ .Values.webhookGateway.resources.requests.memory }}
+            limits:
+              cpu: {{ .Values.webhookGateway.resources.limits.cpu }}
+              memory: {{ .Values.webhookGateway.resources.limits.memory }}
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL

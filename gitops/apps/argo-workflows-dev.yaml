@@ -1,0 +1,48 @@
+---
+# ArgoCD Application — argo-workflows dev
+#
+# Sync policy: AUTOMATED with selfHeal.
+# Dev deploys on every commit to HEAD — fast feedback loop for platform changes.
+# Any drift (manual kubectl edits) is reverted automatically.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argo-workflows-dev
+  namespace: argocd
+  labels:
+    env: dev
+    component: argo-workflows
+spec:
+  project: workflow-platform
+
+  source:
+    repoURL: https://github.com/bikeleasing/gitops
+    targetRevision: HEAD
+    path: charts/argo-workflows
+    helm:
+      valueFiles:
+        - values.yaml
+        - values-dev.yaml
+
+  destination:
+    server: https://kubernetes.default.svc  # dev cluster API endpoint
+    namespace: argo
+
+  syncPolicy:
+    automated:
+      # prune: true — removes resources deleted from git (prevents ghost resources)
+      prune: true
+      # selfHeal: true — reverts manual kubectl edits within ~3 min of detection
+      selfHeal: true
+
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+      - PrunePropagationPolicy=foreground
+
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 1m

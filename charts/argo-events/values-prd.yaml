@@ -1,0 +1,29 @@
+global:
+  env: prd
+
+argo-events:
+  controller:
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+
+# NATS JetStream EventBus — prd: 3 replicas (quorum, tolerates 1 pod failure)
+# 5Gi PVC: covers message replay buffer + backpressure at ~50 events/min peak
+eventbus:
+  replicas: 3
+  storageSize: 5Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+webhookGateway:
+  imageTag: "1.0.0"
+  replicas: 2  # 2 replicas for HA — ALB routes to either; stateless (Redis XADD is idempotent per call)
